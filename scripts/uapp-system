@@ -1,0 +1,94 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Standalone entry point shared with the graphical app's system mode.
+set -eu
+
+usage() {
+    printf '%s\n' 'Usage: uapp-system [--plan] <native-package>' \
+        'Install a local package with the host package manager.' \
+        'Use --plan to print the command without running it.'
+}
+
+system_tool() {
+    case "$1" in *[!A-Za-z0-9_-]*|'') return 1 ;; esac
+    for directory in /usr/bin /usr/sbin /bin /sbin /run/wrappers/bin /run/current-system/sw/bin; do
+        if [ -f "$directory/$1" ] && [ -x "$directory/$1" ]; then
+            printf '%s\n' "$directory/$1"
+            return 0
+        fi
+    done
+    return 1
+}
+
+mode=install
+case "${1:-}" in
+    -h|--help) usage; exit 0 ;;
+    --plan|--supports) mode=${1#--}; shift ;;
+    --) shift ;;
+esac
+if [ "$#" -ne 1 ]; then usage >&2; exit 2; fi
+case "$1" in
+    /*) package=$1 ;;
+    *) package=$PWD/$1 ;;
+esac
+if [ ! -f "$package" ]; then
+    printf 'Package file not found: %s\n' "$package" >&2
+    exit 1
+fi
+
+extension=$(printf '%s\n' "${package##*/}" | LC_ALL=C tr 'A-Z' 'a-z')
+case "$extension" in
+    *.deb) set -- apt-get ;;
+    *.rpm) set -- dnf dnf5 zypper yum ;;
+    *.pkg.tar.zst|*.pkg.tar.xz|*.pkg.tar.gz|*.pkg.tar) set -- pacman ;;
+    *.apk) set -- apk ;;
+    *) set -- ;;
+esac
+manager=
+for candidate do
+    if manager=$(system_tool "$candidate"); then
+        case "$candidate" in
+            pacman) operation=-U ;;
+            apk) operation=add ;;
+            yum) operation=localinstall ;;
+            *) operation=install ;;
+        esac
+        break
+    fi
+done
+if [ -z "$manager" ]; then
+    if [ "$mode" != supports ]; then
+        printf '%s\n' 'No supported native package manager matches this package.' \
+            'Use a package built for your distribution and CPU.' >&2
+    fi
+    exit 1
+fi
+[ "$mode" != supports ] || exit 0
+
+escalator=
+if [ "$(id -u)" -ne 0 ]; then
+    if escalator=$(system_tool sudo); then
+        set -- "$escalator" -- "$manager" "$operation" "$package"
+    elif escalator=$(system_tool doas); then
+        set -- "$escalator" "$manager" "$operation" "$package"
+    elif [ "$mode" = plan ]; then
+        printf '%s\n' 'Administrator access is required. Use sudo or doas if your distro provides it.' >&2
+        set -- "$manager" "$operation" "$package"
+    else
+        printf '%s\n' 'System installation requires root access through sudo or doas.' >&2
+        exit 1
+    fi
+else
+    set -- "$manager" "$operation" "$package"
+fi
+if [ "$mode" = plan ]; then
+    separator=
+    for argument do
+        escaped=$(printf '%s.' "$argument" | sed "s/'/'\\\\''/g")
+        printf "%s'%s'" "$separator" "${escaped%.}"
+        separator=' '
+    done
+    printf '\n'
+    exit 0
+fi
+exec "$@"

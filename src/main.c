@@ -1,9 +1,9 @@
 // ============================================================================
 // Astro Universal App Installer (uapp / universal-app-installer)
 // macOS-Style Drag & Drop Universal Linux Package Installer & Uninstaller
-// Built in 100% Native C (GTK4 + Libadwaita) — Zero Python, Zero Root Prompts
+// Native C installer using GTK4 and Libadwaita
 //
-// Supported Formats on ANY Linux Distro:
+// Supported package formats (host compatibility varies):
 //   1. .rpm                  (Fedora, RHEL, openSUSE, CentOS)
 //   2. .deb                  (Ubuntu, Debian, Linux Mint, Pop!_OS)
 //   3. .AppImage / .appimage (Universal Linux AppImage Type 2)
@@ -21,6 +21,10 @@
 #include <gtk/gtk.h>
 #include <ctype.h>
 #include <errno.h>
+#include <elf.h>
+#include <sys/utsname.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -109,10 +113,6 @@ static char *get_applications_dir(void) {
     return g_build_filename(g_get_home_dir(), ".local", "share", "applications", NULL);
 }
 
-static char *get_icons_dir(void) {
-    return g_build_filename(g_get_home_dir(), ".local", "share", "icons", "hicolor", "512x512", "apps", NULL);
-}
-
 static void free_installed_app(InstalledApp *info) {
     if (!info) return;
     g_free(info->app_id);
@@ -152,11 +152,12 @@ static PackageFormat detect_package_format(const char *path) {
         fmt = PKG_FMT_RPM;
     } else if (g_str_has_suffix(lower, ".deb")) {
         fmt = PKG_FMT_DEB;
-    } else if (g_str_has_suffix(lower, ".appimage") || g_str_has_suffix(lower, ".run")) {
+    } else if (g_str_has_suffix(lower, ".appimage")) {
         fmt = PKG_FMT_APPIMAGE;
     } else if (g_str_has_suffix(lower, ".pkg.tar.zst") ||
                g_str_has_suffix(lower, ".pkg.tar.xz") ||
-               g_str_has_suffix(lower, ".pkg.tar.gz")) {
+               g_str_has_suffix(lower, ".pkg.tar.gz") ||
+               g_str_has_suffix(lower, ".pkg.tar")) {
         fmt = PKG_FMT_ARCH;
     } else if (g_str_has_suffix(lower, ".apk")) {
         fmt = PKG_FMT_ALPINE;
@@ -243,6 +244,93 @@ static char *derive_clean_name_from_filename(const char *path) {
     return slug;
 }
 
+static gboolean valid_app_id(const char *id) {
+    if (!id || !g_ascii_isalnum(*id) || strlen(id) > 128) return FALSE;
+    for (const char *c = id; *c; c++)
+        if (!g_ascii_isalnum(*c) && *c != '-') return FALSE;
+    return TRUE;
+}
+
+static gboolean is_inside(const char *directory, const char *path) {
+    g_autofree char *prefix = g_strconcat(directory, "/", NULL);
+    return path && g_str_has_prefix(path, prefix);
+}
+
+static gboolean check_elf_architecture(const char *executable, char **error) {
+    unsigned char header[20];
+    FILE *file = g_fopen(executable, "rb");
+    if (!file) {
+        *error = g_strdup("Could not read the staged executable.");
+        return FALSE;
+    }
+    size_t bytes = fread(header, 1, sizeof(header), file);
+    fclose(file);
+    if (bytes != sizeof(header) || memcmp(header, ELFMAG, SELFMAG) != 0) return TRUE;
+    if (header[EI_DATA] != ELFDATA2LSB && header[EI_DATA] != ELFDATA2MSB) {
+        *error = g_strdup("The package contains an invalid ELF executable.");
+        return FALSE;
+    }
+    unsigned machine = header[EI_DATA] == ELFDATA2LSB
+        ? header[18] | (header[19] << 8) : (header[18] << 8) | header[19];
+    struct utsname host;
+    if (uname(&host) != 0) return TRUE;
+    const char *arch = host.machine;
+    unsigned expected = EM_NONE;
+    unsigned compatibility = EM_NONE;
+    if (strcmp(arch, "x86_64") == 0) {
+        expected = EM_X86_64;
+        compatibility = EM_386;
+    } else if (strcmp(arch, "aarch64") == 0) {
+        expected = EM_AARCH64;
+        compatibility = EM_ARM;
+    } else if (g_str_has_prefix(arch, "arm")) {
+        expected = EM_ARM;
+    } else if (g_str_has_prefix(arch, "ppc64")) {
+        expected = EM_PPC64;
+        compatibility = EM_PPC;
+    } else if (strcmp(arch, "s390x") == 0) {
+        expected = EM_S390;
+    } else if (g_str_has_prefix(arch, "riscv")) {
+        expected = EM_RISCV;
+    }
+    if (expected != EM_NONE && machine != expected && machine != compatibility) {
+        *error = g_strdup_printf("This package contains an executable for a different CPU. Host: %s.", arch);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static gboolean run_argv(const char *const *argv, GSubprocessFlags flags, char **out_error) {
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GSubprocess) process =
+        g_subprocess_newv(argv, flags, &error);
+    if (process && g_subprocess_wait_check(process, NULL, &error))
+        return TRUE;
+    if (out_error) *out_error = g_strdup(error->message);
+    return FALSE;
+}
+
+#include "uapp-system.inc"
+
+static int system_install(const char *path, gboolean preview) {
+    const char *args[] = {"/bin/sh", "-c", uapp_system_script, "uapp-system",
+                          preview ? "--plan" : "--", path, NULL};
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GSubprocess) process =
+        g_subprocess_newv(args, G_SUBPROCESS_FLAGS_STDIN_INHERIT, &error);
+    if (!process || !g_subprocess_wait(process, NULL, &error)) {
+        g_printerr("Could not run the native installer: %s\n", error->message);
+        return 1;
+    }
+    return g_subprocess_get_if_exited(process) ? g_subprocess_get_exit_status(process) : 1;
+}
+
+static gboolean can_install_system_package(const char *path) {
+    const char *args[] = {"/bin/sh", "-c", uapp_system_script, "uapp-system",
+                          "--supports", path, NULL};
+    return run_argv(args, G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
+}
+
 static char *format_size(gint64 bytes) {
     if (bytes <= 0) return g_strdup("Installed");
     double mb = (double)bytes / (1024.0 * 1024.0);
@@ -289,17 +377,22 @@ static gint64 compute_dir_size_bytes(const char *dir_path) {
     return val;
 }
 
-static void find_files_recursive(const char *base_dir, const char *ext, GPtrArray *results) {
+static void find_files_recursive(const char *root, const char *base_dir, const char *ext,
+                                 GPtrArray *results) {
+    g_autofree char *canonical = realpath(base_dir, NULL);
+    if (!canonical || (strcmp(root, canonical) != 0 && !is_inside(root, canonical)) ||
+        g_file_test(base_dir, G_FILE_TEST_IS_SYMLINK)) return;
     GDir *dir = g_dir_open(base_dir, 0, NULL);
     if (!dir) return;
     const char *name;
     while ((name = g_dir_read_name(dir)) != NULL) {
         char *full = g_build_filename(base_dir, name, NULL);
         if (g_file_test(full, G_FILE_TEST_IS_DIR) && !g_file_test(full, G_FILE_TEST_IS_SYMLINK)) {
-            find_files_recursive(full, ext, results);
+            find_files_recursive(root, full, ext, results);
             g_free(full);
         } else {
-            if (g_str_has_suffix(name, ext)) {
+            if (g_str_has_suffix(name, ext) && !g_file_test(full, G_FILE_TEST_IS_SYMLINK) &&
+                g_file_test(full, G_FILE_TEST_IS_REGULAR)) {
                 g_ptr_array_add(results, full);
             } else {
                 g_free(full);
@@ -321,7 +414,7 @@ static gboolean copy_file_simple(const char *src, const char *dst) {
 static gboolean remove_dir_recursive(const char *path) {
     if (!path || strlen(path) < 10) return FALSE;
     char *quoted = g_shell_quote(path);
-    char *cmd = g_strdup_printf("rm -rf %s", quoted);
+    char *cmd = g_strdup_printf("rm -rf -- %s", quoted);
     int code = 0;
     char *out = run_cmd_capture(cmd, &code);
     g_free(out);
@@ -376,223 +469,207 @@ static void parse_colon_or_eq_kv(const char *content, const char *key, char **ou
     g_strfreev(lines);
 }
 
-// 1. Extract .RPM on any distro (works with rpm2cpio, bsdtar, or 7z)
-static gboolean extract_rpm_payload(const char *pkg_path, const char *root_stage,
-                                    char **pkg_name, char **pkg_version, char **pkg_summary) {
-    char *q_pkg = g_shell_quote(pkg_path);
-    char *q_stage = g_shell_quote(root_stage);
-    int code = 0;
-
-    // Query RPM header if `rpm` is present
-    char *meta_cmd = g_strdup_printf(
-        "rpm -qp --queryformat '%%{NAME}\\n%%{VERSION}\\n%%{SUMMARY}' %s 2>/dev/null",
-        q_pkg);
-    char *meta_out = run_cmd_capture(meta_cmd, &code);
-    g_free(meta_cmd);
-    if (meta_out && *meta_out) {
-        char **lines = g_strsplit(meta_out, "\n", 3);
-        if (lines[0] && *lines[0]) *pkg_name = g_strdup(lines[0]);
-        if (lines[0] && lines[1] && *lines[1]) *pkg_version = g_strdup(lines[1]);
-        if (lines[0] && lines[1] && lines[2] && *lines[2]) *pkg_summary = g_strdup(lines[2]);
-        g_strfreev(lines);
-    }
-    g_free(meta_out);
-
-    // Extract via rpm2cpio | cpio, or fallback to bsdtar / 7z on Debian/Ubuntu/Arch
-    char *cmd = g_strdup_printf(
-        "cd %s && ("
-        "(command -v rpm2cpio >/dev/null 2>&1 && rpm2cpio %s | cpio -idm --quiet 2>/dev/null) || "
-        "(command -v bsdtar >/dev/null 2>&1 && bsdtar -xf %s 2>/dev/null) || "
-        "(command -v 7z >/dev/null 2>&1 && 7z x -so %s 2>/dev/null | cpio -idm --quiet 2>/dev/null)"
-        ")",
-        q_stage, q_pkg, q_pkg, q_pkg);
-    char *out = run_cmd_capture(cmd, &code);
-    g_free(out);
-    g_free(cmd);
-    g_free(q_pkg);
-    g_free(q_stage);
-    return (code == 0);
-}
-
-// 2. Extract .DEB on ANY distro (Fedora, Arch, Ubuntu) using pure `ar` + `tar` (no dpkg needed!)
-static gboolean extract_deb_payload(const char *pkg_path, const char *stage_dir, const char *root_stage,
-                                    char **pkg_name, char **pkg_version, char **pkg_summary) {
-    char *deb_tmp = g_build_filename(stage_dir, "deb_ar", NULL);
-    g_mkdir_with_parents(deb_tmp, 0755);
-
-    char *q_pkg = g_shell_quote(pkg_path);
-    char *q_debtmp = g_shell_quote(deb_tmp);
-    char *q_root = g_shell_quote(root_stage);
-    int code = 0;
-
-    // Unpack outer ar archive and extract data.tar.* into root_stage + control.tar.* for metadata
-    char *cmd = g_strdup_printf(
-        "cd %s && ar x %s 2>/dev/null && "
-        "for f in data.tar.*; do "
-        "  case \"$f\" in "
-        "    *.zst) tar --zstd -xf \"$f\" -C %s 2>/dev/null || zstd -dc \"$f\" | tar -xf - -C %s ;; "
-        "    *.xz)  tar -xJf \"$f\" -C %s 2>/dev/null ;; "
-        "    *.gz)  tar -xzf \"$f\" -C %s 2>/dev/null ;; "
-        "    *.bz2) tar -xjf \"$f\" -C %s 2>/dev/null ;; "
-        "    *)     tar -xf \"$f\" -C %s 2>/dev/null ;; "
-        "  esac; "
-        "done && "
-        "for c in control.tar.*; do "
-        "  case \"$c\" in "
-        "    *.zst) tar --zstd -xf \"$c\" 2>/dev/null || zstd -dc \"$c\" | tar -xf - ;; "
-        "    *)     tar -xf \"$c\" 2>/dev/null ;; "
-        "  esac; "
-        "done",
-        q_debtmp, q_pkg, q_root, q_root, q_root, q_root, q_root, q_root);
-    char *out = run_cmd_capture(cmd, &code);
-    g_free(out);
-    g_free(cmd);
-
-    // Parse Debian `control` file if extracted
-    char *ctrl_file = g_build_filename(deb_tmp, "control", NULL);
-    char *ctrl_text = NULL;
-    if (g_file_get_contents(ctrl_file, &ctrl_text, NULL, NULL) && ctrl_text) {
-        parse_colon_or_eq_kv(ctrl_text, "Package", pkg_name);
-        parse_colon_or_eq_kv(ctrl_text, "Version", pkg_version);
-        parse_colon_or_eq_kv(ctrl_text, "Description", pkg_summary);
-        g_free(ctrl_text);
-    }
-    g_free(ctrl_file);
-    remove_dir_recursive(deb_tmp);
-    g_free(deb_tmp);
-    g_free(q_pkg);
-    g_free(q_debtmp);
-    g_free(q_root);
-    return (code == 0);
-}
-
-// 3. Extract .AppImage on any distro (preserves raw AppImage binary + extracts icon & .desktop)
-static gboolean extract_appimage_payload(const char *pkg_path, const char *stage_dir, const char *root_stage,
-                                         char **out_appimage_bin) {
-    g_chmod(pkg_path, 0755);
-    char *usr_bin = g_build_filename(root_stage, "usr", "bin", NULL);
-    g_mkdir_with_parents(usr_bin, 0755);
-
-    char *slug = derive_clean_name_from_filename(pkg_path);
-    char *dest_ai = g_build_filename(usr_bin, g_strdup_printf("%s.AppImage", slug), NULL);
-    if (!copy_file_simple(pkg_path, dest_ai)) {
-        g_free(slug);
-        g_free(dest_ai);
-        g_free(usr_bin);
+static gboolean extract_archive(const char *package, const char *destination, char **error) {
+    g_autofree char *tar = g_find_program_in_path("bsdtar");
+    if (!tar) {
+        *error = g_strdup("Install bsdtar (libarchive tools) for archive packages.");
         return FALSE;
     }
-    g_chmod(dest_ai, 0755);
-    *out_appimage_bin = g_strdup_printf("usr/bin/%s.AppImage", slug);
+    const char *args[] = {tar, "--no-same-owner", "--no-same-permissions",
+                          "-xf", package, "-C", destination, NULL};
+    return run_argv(args, G_SUBPROCESS_FLAGS_NONE, error);
+}
 
-    // Extract desktop & icon files from AppImage SquashFS
-    char *sq_tmp = g_build_filename(stage_dir, "sq_meta", NULL);
-    g_mkdir_with_parents(sq_tmp, 0755);
-    char *q_ai = g_shell_quote(dest_ai);
-    char *q_sq = g_shell_quote(sq_tmp);
-
-    char *cmd = g_strdup_printf(
-        "cd %s && ("
-        "OFFSET=$(%s --appimage-offset 2>/dev/null || grep -b -a -o 'hsqs' %s 2>/dev/null | head -n1 | cut -d: -f1); "
-        "if [ -n \"$OFFSET\" ] && command -v unsquashfs >/dev/null 2>&1; then "
-        "  unsquashfs -f -d %s -o \"$OFFSET\" %s '*.desktop' '*.png' '*.svg' '.DirIcon' 'usr/share/applications/*' 'usr/share/icons/*' >/dev/null 2>&1 || true; "
-        "else "
-        "  %s --appimage-extract '*.desktop' >/dev/null 2>&1 || true; "
-        "  %s --appimage-extract '*.png' >/dev/null 2>&1 || true; "
-        "  %s --appimage-extract '*.svg' >/dev/null 2>&1 || true; "
-        "  if [ -d squashfs-root ]; then cp -rn squashfs-root/* %s/ 2>/dev/null || true; rm -rf squashfs-root; fi; "
-        "fi"
-        ")",
-        q_sq, q_ai, q_ai, q_sq, q_ai, q_ai, q_ai, q_ai, q_sq);
-    int code = 0;
-    char *out = run_cmd_capture(cmd, &code);
-    g_free(out);
-    g_free(cmd);
-
-    // Move extracted metadata (.desktop / icons) into root_stage/usr/share
-    char *usr_share_apps = g_build_filename(root_stage, "usr", "share", "applications", NULL);
-    char *usr_share_pix = g_build_filename(root_stage, "usr", "share", "pixmaps", NULL);
-    g_mkdir_with_parents(usr_share_apps, 0755);
-    g_mkdir_with_parents(usr_share_pix, 0755);
-
-    GPtrArray *dts = g_ptr_array_new_with_free_func(g_free);
-    find_files_recursive(sq_tmp, ".desktop", dts);
-    for (guint i = 0; i < dts->len; i++) {
-        const char *src = (const char *)g_ptr_array_index(dts, i);
-        char *bn = g_path_get_basename(src);
-        char *dst = g_build_filename(usr_share_apps, bn, NULL);
-        copy_file_simple(src, dst);
-        g_free(bn);
-        g_free(dst);
+static void read_metadata(const char *folder, const char *filename, const char *name_key,
+                          const char *version_key, const char *summary_key,
+                          char **pkg_name, char **pkg_version, char **pkg_summary) {
+    g_autofree char *path = g_build_filename(folder, filename, NULL);
+    g_autofree char *data = NULL;
+    if (!g_file_test(path, G_FILE_TEST_IS_SYMLINK) &&
+        g_file_test(path, G_FILE_TEST_IS_REGULAR) &&
+        g_file_get_contents(path, &data, NULL, NULL)) {
+        parse_colon_or_eq_kv(data, name_key, pkg_name);
+        parse_colon_or_eq_kv(data, version_key, pkg_version);
+        parse_colon_or_eq_kv(data, summary_key, pkg_summary);
     }
-    g_ptr_array_free(dts, TRUE);
+}
 
-    GPtrArray *imgs = g_ptr_array_new_with_free_func(g_free);
-    find_files_recursive(sq_tmp, ".png", imgs);
-    find_files_recursive(sq_tmp, ".svg", imgs);
-    for (guint i = 0; i < imgs->len; i++) {
-        const char *src = (const char *)g_ptr_array_index(imgs, i);
-        char *bn = g_path_get_basename(src);
-        char *dst = g_build_filename(usr_share_pix, bn, NULL);
-        copy_file_simple(src, dst);
-        g_free(bn);
-        g_free(dst);
+static gboolean extract_deb_payload(const char *package, const char *stage, const char *root,
+                                    char **name, char **version, char **summary, char **error) {
+    g_autofree char *outer = g_build_filename(stage, "deb-archives", NULL);
+    g_autofree char *control = g_build_filename(stage, "deb-control", NULL);
+    if (g_mkdir(outer, 0700) != 0 || g_mkdir(control, 0700) != 0) {
+        *error = g_strdup("Could not create Debian staging folders.");
+        return FALSE;
     }
-    g_ptr_array_free(imgs, TRUE);
-
-    remove_dir_recursive(sq_tmp);
-    g_free(usr_share_apps);
-    g_free(usr_share_pix);
-    g_free(sq_tmp);
-    g_free(q_ai);
-    g_free(q_sq);
-    g_free(slug);
-    g_free(dest_ai);
-    g_free(usr_bin);
+    if (!extract_archive(package, outer, error)) return FALSE;
+    const char *suffixes[] = {".zst", ".xz", ".gz", ".bz2", ".lzma", "", NULL};
+    gboolean data_found = FALSE;
+    gboolean control_found = FALSE;
+    for (int i = 0; suffixes[i]; i++) {
+        g_autofree char *data_name = g_strconcat("data.tar", suffixes[i], NULL);
+        g_autofree char *data = g_build_filename(outer, data_name, NULL);
+        if (!data_found && !g_file_test(data, G_FILE_TEST_IS_SYMLINK) &&
+            g_file_test(data, G_FILE_TEST_IS_REGULAR)) {
+            if (!extract_archive(data, root, error)) return FALSE;
+            data_found = TRUE;
+        }
+        g_autofree char *control_name = g_strconcat("control.tar", suffixes[i], NULL);
+        g_autofree char *metadata = g_build_filename(outer, control_name, NULL);
+        if (!control_found && !g_file_test(metadata, G_FILE_TEST_IS_SYMLINK) &&
+            g_file_test(metadata, G_FILE_TEST_IS_REGULAR)) {
+            if (!extract_archive(metadata, control, error)) return FALSE;
+            control_found = TRUE;
+        }
+    }
+    if (!data_found) {
+        *error = g_strdup("Debian package has no supported data archive.");
+        return FALSE;
+    }
+    read_metadata(control, "control", "Package", "Version", "Description", name, version, summary);
+    remove_dir_recursive(outer);
+    remove_dir_recursive(control);
     return TRUE;
 }
 
-// 4. Extract Arch (.pkg.tar.zst/.xz), Alpine (.apk), or Generic Archive (.tar.*, .zip)
-static gboolean extract_tar_or_zip_payload(const char *pkg_path, const char *root_stage,
-                                           char **pkg_name, char **pkg_version, char **pkg_summary) {
-    char *q_pkg = g_shell_quote(pkg_path);
-    char *q_root = g_shell_quote(root_stage);
-    int code = 0;
-
-    char *lower = g_ascii_strdown(pkg_path, -1);
-    char *cmd = NULL;
-    if (g_str_has_suffix(lower, ".zip")) {
-        cmd = g_strdup_printf("unzip -q -o %s -d %s 2>/dev/null", q_pkg, q_root);
-    } else if (g_str_has_suffix(lower, ".zst")) {
-        cmd = g_strdup_printf(
-            "tar --zstd -xf %s -C %s 2>/dev/null || (zstd -dc %s 2>/dev/null | tar -xf - -C %s 2>/dev/null)",
-            q_pkg, q_root, q_pkg, q_root);
-    } else {
-        cmd = g_strdup_printf("tar -xf %s -C %s 2>/dev/null", q_pkg, q_root);
+static gboolean stage_appimage(const char *package, const char *root, char **relative_exec,
+                               char **error) {
+    unsigned char header[11];
+    FILE *file = g_fopen(package, "rb");
+    gboolean valid = file && fread(header, 1, sizeof(header), file) == sizeof(header) &&
+        memcmp(header, "\177ELF", 4) == 0 && memcmp(header + 8, "AI\002", 3) == 0;
+    if (file) fclose(file);
+    if (!valid) {
+        *error = g_strdup("This file is not a Type 2 AppImage.");
+        return FALSE;
     }
-    g_free(lower);
-
-    char *out = run_cmd_capture(cmd, &code);
-    g_free(out);
-    g_free(cmd);
-    g_free(q_pkg);
-    g_free(q_root);
-
-    // Check for Arch / Alpine .PKGINFO file
-    char *pkginfo_path = g_build_filename(root_stage, ".PKGINFO", NULL);
-    char *pkginfo_text = NULL;
-    if (g_file_get_contents(pkginfo_path, &pkginfo_text, NULL, NULL) && pkginfo_text) {
-        parse_colon_or_eq_kv(pkginfo_text, "pkgname", pkg_name);
-        parse_colon_or_eq_kv(pkginfo_text, "pkgver", pkg_version);
-        parse_colon_or_eq_kv(pkginfo_text, "pkgdesc", pkg_summary);
-        g_free(pkginfo_text);
+    g_autofree char *dir = g_build_filename(root, "usr", "bin", NULL);
+    g_autofree char *dest = g_build_filename(dir, "app.AppImage", NULL);
+    if (g_mkdir_with_parents(dir, 0700) != 0 || !copy_file_simple(package, dest) ||
+        g_chmod(dest, 0755) != 0) {
+        *error = g_strdup("Could not copy the AppImage to the staging folder.");
+        return FALSE;
     }
-    g_free(pkginfo_path);
-    return (code == 0);
+    *relative_exec = g_strdup("usr/bin/app.AppImage");
+    return TRUE;
 }
 
 // ----------------------------------------------------------------------------
 // Universal Installation Engine (Supports all 7 Linux package formats)
 // ----------------------------------------------------------------------------
+
+static gboolean managed_app(const char *folder, const char *id) {
+    if (g_file_test(folder, G_FILE_TEST_IS_SYMLINK)) return FALSE;
+    g_autofree char *meta = g_build_filename(folder, "metadata.ini", NULL);
+    if (g_file_test(meta, G_FILE_TEST_IS_SYMLINK)) return FALSE;
+    g_autoptr(GKeyFile) key = g_key_file_new();
+    if (!g_key_file_load_from_file(key, meta, G_KEY_FILE_NONE, NULL)) return FALSE;
+    g_autofree char *stored = g_key_file_get_string(key, "App", "AppId", NULL);
+    return g_strcmp0(id, stored) == 0;
+}
+
+static void close_lock(int *descriptor) {
+    if (*descriptor >= 0) close(*descriptor);
+}
+
+static int lock_installs(char **error) {
+    g_autofree char *base = get_uapps_base();
+    g_autofree char *lock = g_build_filename(base, ".lock", NULL);
+    int fd = -1;
+    if (!g_file_test(base, G_FILE_TEST_IS_SYMLINK) &&
+        g_mkdir_with_parents(base, 0700) == 0)
+        fd = open(lock, O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_RDWR, 0600);
+    if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
+    if (fd >= 0) close(fd);
+    *error = g_strdup("Could not obtain the app registry lock. Another operation may be running.");
+    return -1;
+}
+
+static char *desktop_exec_value(const char *launcher) {
+    GString *value = g_string_new("\"");
+    for (const char *c = launcher; *c; c++) {
+        if (strchr("\\\"`$", *c)) g_string_append_c(value, '\\');
+        if (*c == '%') g_string_append_c(value, '%');
+        g_string_append_c(value, *c);
+    }
+    g_string_append(value, "\" %U");
+    return g_string_free(value, FALSE);
+}
+
+static gboolean desktop_owned(const char *path, const char *id) {
+    if (g_file_test(path, G_FILE_TEST_IS_SYMLINK)) return FALSE;
+    g_autoptr(GKeyFile) file = g_key_file_new();
+    if (!g_key_file_load_from_file(file, path, G_KEY_FILE_NONE, NULL)) return FALSE;
+    g_autofree char *stored = g_key_file_get_string(file, "Desktop Entry", "X-Astro-UApp-Id", NULL);
+    return g_strcmp0(id, stored) == 0;
+}
+
+static gboolean register_app(const char *stage, const char *app_dir, const char *id,
+                             const char *desktop_file, const char *launcher,
+                             const GKeyFile *desktop, gboolean *updated, char **error) {
+    g_autofree char *bin = get_bin_dir();
+    g_autofree char *link = g_build_filename(bin, id, NULL);
+    g_autofree char *old_link = g_file_read_link(link, NULL);
+    g_autofree char *desktop_dir = g_path_get_dirname(desktop_file);
+    g_autofree char *parent = g_path_get_dirname(app_dir);
+    g_autofree char *backup = g_build_filename(parent, ".rollback-XXXXXX", NULL);
+    g_autofree char *previous = NULL;
+    gboolean had_app = g_file_test(app_dir, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK);
+    gboolean link_created = FALSE;
+
+    if ((had_app && !managed_app(app_dir, id)) ||
+        (g_file_test(desktop_file, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK) &&
+         !desktop_owned(desktop_file, id))) {
+        *error = g_strdup("An unmanaged app or desktop entry already uses this ID.");
+        return FALSE;
+    }
+    if (g_mkdir_with_parents(bin, 0755) != 0 || g_mkdir_with_parents(desktop_dir, 0755) != 0) {
+        *error = g_strdup("Could not prepare desktop launcher folders.");
+        return FALSE;
+    }
+    if (had_app) {
+        if (!g_mkdtemp(backup)) {
+            *error = g_strdup("Could not prepare a rollback folder.");
+            return FALSE;
+        }
+        previous = g_build_filename(backup, id, NULL);
+        if (g_rename(app_dir, previous) != 0) {
+            g_rmdir(backup);
+            *error = g_strdup("Could not preserve the installed version.");
+            return FALSE;
+        }
+    }
+    if (g_rename(stage, app_dir) != 0) {
+        *error = g_strdup("Could not move the staged app into place.");
+        goto rollback;
+    }
+    if (!old_link && !g_file_test(link, G_FILE_TEST_EXISTS))
+        link_created = symlink(launcher, link) == 0;
+    if (!g_key_file_save_to_file((GKeyFile *)desktop, desktop_file, NULL)) {
+        if (link_created) g_unlink(link);
+        if (!remove_dir_recursive(app_dir)) {
+            *error = g_strdup_printf("Desktop registration failed. Previous app was preserved at %s.",
+                                     previous ? previous : app_dir);
+            return FALSE;
+        }
+        *error = g_strdup("Could not write the desktop launcher.");
+        goto rollback;
+    }
+    if (!link_created && g_strcmp0(old_link, launcher) != 0)
+        g_printerr("Kept the existing command at %s. Launch this app from the desktop menu.\n", link);
+    if (previous) remove_dir_recursive(backup);
+    if (updated) *updated = had_app;
+    return TRUE;
+
+rollback:
+    if (previous && g_rename(previous, app_dir) != 0) {
+        g_free(*error);
+        *error = g_strdup_printf("Could not restore the previous app. Its files are at %s.", previous);
+    } else if (previous) {
+        g_rmdir(backup);
+    }
+    return FALSE;
+}
 
 static gboolean perform_universal_install(
     const char *pkg_path,
@@ -620,36 +697,33 @@ static gboolean perform_universal_install(
 
     // Special Case: Single-file .flatpak bundle -> install via `flatpak install --user -y --bundle`
     if (fmt == PKG_FMT_FLATPAK) {
-        char *q_pkg = g_shell_quote(pkg_path);
-        char *cmd = g_strdup_printf("flatpak install --user -y --or-update --bundle %s 2>&1", q_pkg);
-        int code = 0;
-        char *out = run_cmd_capture(cmd, &code);
-        g_free(cmd);
-        g_free(q_pkg);
-        if (code != 0) {
-            *out_error = g_strdup_printf("Flatpak bundle install failed: %s", out ? out : "unknown error");
-            g_free(out);
-            return FALSE;
-        }
-        g_free(out);
-        char *slug = derive_clean_name_from_filename(pkg_path);
-        *out_app_id = g_strdup(slug);
-        *out_name = g_strdup(slug);
-        if ((*out_name)[0]) (*out_name)[0] = toupper((unsigned char)(*out_name)[0]);
-        *out_version = g_strdup("latest");
+        const char *args[] = {"flatpak", "install", "--user", "--noninteractive",
+                              "--or-update", "--bundle", pkg_path, NULL};
+        if (!run_argv(args, G_SUBPROCESS_FLAGS_NONE, out_error)) return FALSE;
+        *out_app_id = NULL;
+        *out_name = derive_clean_name_from_filename(pkg_path);
+        *out_version = g_strdup("managed by Flatpak");
         *out_icon_path = NULL;
         if (out_is_update) *out_is_update = FALSE;
-        g_free(slug);
         return TRUE;
     }
+
+    __attribute__((cleanup(close_lock))) int registry_lock = lock_installs(out_error);
+    if (registry_lock < 0) return FALSE;
 
     // Standard Universal User-Space Extraction Pipeline
     char *uapps_base = get_uapps_base();
     g_mkdir_with_parents(uapps_base, 0755);
 
-    char *stage_dir = g_build_filename(uapps_base, g_strdup_printf(".stage-%d-%u", (int)getpid(), g_random_int()), NULL);
-    char *root_stage = g_build_filename(stage_dir, "root", NULL);
-    g_mkdir_with_parents(root_stage, 0755);
+    char *stage_dir = g_build_filename(uapps_base, ".stage-XXXXXX", NULL);
+    char *root_stage = NULL;
+    if (g_mkdtemp(stage_dir)) root_stage = g_build_filename(stage_dir, "root", NULL);
+    if (!root_stage || g_mkdir(root_stage, 0700) != 0) {
+        if (root_stage) remove_dir_recursive(stage_dir);
+        *out_error = g_strdup("Could not create a private staging folder.");
+        g_free(uapps_base); g_free(stage_dir); g_free(root_stage);
+        return FALSE;
+    }
 
     char *pkg_name = NULL;
     char *pkg_version = NULL;
@@ -657,20 +731,46 @@ static gboolean perform_universal_install(
     char *explicit_exec_rel = NULL;
     gboolean extracted_ok = FALSE;
 
-    if (fmt == PKG_FMT_RPM) {
-        extracted_ok = extract_rpm_payload(pkg_path, root_stage, &pkg_name, &pkg_version, &pkg_summary);
-    } else if (fmt == PKG_FMT_DEB) {
-        extracted_ok = extract_deb_payload(pkg_path, stage_dir, root_stage, &pkg_name, &pkg_version, &pkg_summary);
+    if (fmt == PKG_FMT_DEB) {
+        extracted_ok = extract_deb_payload(pkg_path, stage_dir, root_stage, &pkg_name,
+                                           &pkg_version, &pkg_summary, out_error);
     } else if (fmt == PKG_FMT_APPIMAGE) {
-        extracted_ok = extract_appimage_payload(pkg_path, stage_dir, root_stage, &explicit_exec_rel);
+        extracted_ok = stage_appimage(pkg_path, root_stage, &explicit_exec_rel, out_error);
     } else {
-        extracted_ok = extract_tar_or_zip_payload(pkg_path, root_stage, &pkg_name, &pkg_version, &pkg_summary);
+        extracted_ok = extract_archive(pkg_path, root_stage, out_error);
+        if (extracted_ok && (fmt == PKG_FMT_ARCH || fmt == PKG_FMT_ALPINE))
+            read_metadata(root_stage, ".PKGINFO", "pkgname", "pkgver", "pkgdesc",
+                          &pkg_name, &pkg_version, &pkg_summary);
+        g_autofree char *rpm = fmt == PKG_FMT_RPM ? g_find_program_in_path("rpm") : NULL;
+        if (extracted_ok && rpm) {
+            g_autofree char *quoted = g_shell_quote(pkg_path);
+            g_autofree char *command = g_strdup_printf(
+                "rpm -qp --queryformat '%%{NAME}\\n%%{VERSION}\\n%%{SUMMARY}' -- %s", quoted);
+            int status = 0;
+            g_autofree char *metadata = run_cmd_capture(command, &status);
+            if (metadata && status == 0) {
+                g_auto(GStrv) values = g_strsplit(metadata, "\n", 3);
+                if (g_strv_length(values) == 3) {
+                    pkg_name = g_strdup(values[0]);
+                    pkg_version = g_strdup(values[1]);
+                    pkg_summary = g_strdup(values[2]);
+                }
+            }
+        }
     }
-
     if (!extracted_ok) {
         remove_dir_recursive(stage_dir);
-        *out_error = g_strdup_printf("Failed to extract %s package payload.", badge);
         g_free(uapps_base); g_free(stage_dir); g_free(root_stage);
+        g_free(pkg_name); g_free(pkg_version); g_free(pkg_summary);
+        return FALSE;
+    }
+
+    g_autofree char *canonical_root = realpath(root_stage, NULL);
+    if (!canonical_root || g_file_test(root_stage, G_FILE_TEST_IS_SYMLINK)) {
+        *out_error = g_strdup("Invalid package staging directory.");
+        remove_dir_recursive(stage_dir);
+        g_free(uapps_base); g_free(stage_dir); g_free(root_stage);
+        g_free(pkg_name); g_free(pkg_version); g_free(pkg_summary); g_free(explicit_exec_rel);
         return FALSE;
     }
 
@@ -678,11 +778,11 @@ static gboolean perform_universal_install(
     GPtrArray *desktop_files = g_ptr_array_new_with_free_func(g_free);
     char *usr_share_apps = g_build_filename(root_stage, "usr", "share", "applications", NULL);
     if (g_file_test(usr_share_apps, G_FILE_TEST_IS_DIR)) {
-        find_files_recursive(usr_share_apps, ".desktop", desktop_files);
+        find_files_recursive(canonical_root, usr_share_apps, ".desktop", desktop_files);
     }
     g_free(usr_share_apps);
     if (desktop_files->len == 0) {
-        find_files_recursive(root_stage, ".desktop", desktop_files);
+        find_files_recursive(canonical_root, root_stage, ".desktop", desktop_files);
     }
 
     char *display_name = NULL;
@@ -732,7 +832,7 @@ static gboolean perform_universal_install(
     }
     if (!pkg_version || !*pkg_version) {
         g_free(pkg_version);
-        pkg_version = g_strdup("1.0");
+        pkg_version = g_strdup("unknown");
     }
     if (!desktop_comment || !*desktop_comment) {
         g_free(desktop_comment);
@@ -740,7 +840,7 @@ static gboolean perform_universal_install(
     }
     if (!desktop_categories || !*desktop_categories) {
         g_free(desktop_categories);
-        desktop_categories = g_strdup("Utility;Application;");
+        desktop_categories = g_strdup("Utility;");
     }
 
     // Locate best application icon inside extracted payload
@@ -757,8 +857,8 @@ static gboolean perform_universal_install(
         char *idir = g_build_filename(root_stage, icon_candidates[i], NULL);
         if (g_file_test(idir, G_FILE_TEST_IS_DIR)) {
             GPtrArray *imgs = g_ptr_array_new_with_free_func(g_free);
-            find_files_recursive(idir, ".png", imgs);
-            find_files_recursive(idir, ".svg", imgs);
+            find_files_recursive(canonical_root, idir, ".png", imgs);
+            find_files_recursive(canonical_root, idir, ".svg", imgs);
             if (imgs->len > 0) {
                 found_icon_src = g_strdup((const char *)g_ptr_array_index(imgs, 0));
             }
@@ -768,8 +868,8 @@ static gboolean perform_universal_install(
     }
     if (!found_icon_src) {
         GPtrArray *all_imgs = g_ptr_array_new_with_free_func(g_free);
-        find_files_recursive(root_stage, ".png", all_imgs);
-        find_files_recursive(root_stage, ".svg", all_imgs);
+        find_files_recursive(canonical_root, root_stage, ".png", all_imgs);
+        find_files_recursive(canonical_root, root_stage, ".svg", all_imgs);
         for (guint i = 0; i < all_imgs->len; i++) {
             const char *p = (const char *)g_ptr_array_index(all_imgs, i);
             char *bn = g_path_get_basename(p);
@@ -797,201 +897,129 @@ static gboolean perform_universal_install(
     }
     g_free(staged_icon_path);
 
-    // Determine main executable inside extracted payload
-    char *rel_exec_target = explicit_exec_rel ? g_strdup(explicit_exec_rel) : NULL;
-
-    if (!rel_exec_target) {
-        const char *bin_dirs[] = {"usr/bin", "usr/games", "bin", NULL};
-        for (int b = 0; bin_dirs[b] && !rel_exec_target; b++) {
-            char *bdir = g_build_filename(root_stage, bin_dirs[b], NULL);
-            if (g_file_test(bdir, G_FILE_TEST_IS_DIR)) {
-                GDir *gd = g_dir_open(bdir, 0, NULL);
-                if (gd) {
-                    const char *bname;
-                    while ((bname = g_dir_read_name(gd)) != NULL) {
-                        if (g_ascii_strcasecmp(bname, app_id) == 0 || !rel_exec_target) {
-                            g_free(rel_exec_target);
-                            rel_exec_target = g_strdup_printf("%s/%s", bin_dirs[b], bname);
-                            if (g_ascii_strcasecmp(bname, app_id) == 0) break;
-                        }
-                    }
-                    g_dir_close(gd);
-                }
-            }
-            g_free(bdir);
-        }
-    }
-
-    // Check Exec= from .desktop file (handles /opt/<Vendor>/<App> common in .deb & .rpm)
+    // Resolve executables within the staged payload, including internal symlinks.
+    gchar *rel_exec_target = g_strdup(explicit_exec_rel);
     if (!rel_exec_target && desktop_exec_raw) {
-        char **tokens = g_strsplit(desktop_exec_raw, " ", 2);
-        if (tokens[0]) {
-            const char *raw_bin = tokens[0];
-            while (*raw_bin == '/' || *raw_bin == '"') raw_bin++;
-            char *test_p = g_build_filename(root_stage, raw_bin, NULL);
-            if (g_file_test(test_p, G_FILE_TEST_EXISTS)) {
-                rel_exec_target = g_strdup(raw_bin);
-            }
-            g_free(test_p);
-        }
-        g_strfreev(tokens);
-    }
-
-    // Fallback for portable .tar.gz / .zip archives: scan top-level or 1-level deep for executable
-    if (!rel_exec_target) {
-        char *q_root = g_shell_quote(root_stage);
-        char *find_cmd = g_strdup_printf(
-            "cd %s && find . -maxdepth 3 -type f -executable "
-            "! -name '*.so*' ! -name '*.sh' ! -name 'chrome-sandbox' ! -name '*crashpad*' "
-            "2>/dev/null | head -n 1 | sed 's|^\\./||'",
-            q_root);
-        int code = 0;
-        char *found_exec = run_cmd_capture(find_cmd, &code);
-        g_free(find_cmd);
-        g_free(q_root);
-        if (found_exec && *found_exec) {
-            rel_exec_target = found_exec;
-        } else {
-            g_free(found_exec);
-            rel_exec_target = g_strdup_printf("usr/bin/%s", app_id);
+        g_auto(GStrv) args = NULL;
+        if (g_shell_parse_argv(desktop_exec_raw, NULL, &args, NULL) && args[0]) {
+            const char *program = args[0];
+            while (*program == '/') program++;
+            g_autofree char *path = strchr(program, '/')
+                ? g_build_filename(root_stage, program, NULL)
+                : g_build_filename(root_stage, "usr", "bin", program, NULL);
+            g_autofree char *resolved = realpath(path, NULL);
+            if (canonical_root && is_inside(canonical_root, resolved) &&
+                g_file_test(resolved, G_FILE_TEST_IS_REGULAR) && access(resolved, X_OK) == 0)
+                rel_exec_target = g_strdup(resolved + strlen(canonical_root) + 1);
         }
     }
+    if (!rel_exec_target && canonical_root) {
+        const char *bin_dirs[] = {"usr/bin", "usr/games", "bin", NULL};
+        for (int i = 0; bin_dirs[i] && !rel_exec_target; i++) {
+            g_autofree char *candidate = g_build_filename(root_stage, bin_dirs[i], app_id, NULL);
+            g_autofree char *resolved = realpath(candidate, NULL);
+            if (is_inside(canonical_root, resolved) && g_file_test(resolved, G_FILE_TEST_IS_REGULAR) &&
+                access(resolved, X_OK) == 0)
+                rel_exec_target = g_strdup(resolved + strlen(canonical_root) + 1);
+        }
+    }
+    if (!rel_exec_target && canonical_root) {
+        g_autofree char *quoted = g_shell_quote(root_stage);
+        g_autofree char *command = g_strdup_printf(
+            "cd %s && find . -maxdepth 4 -type f -executable "
+            "! -name '*.so*' ! -name 'chrome-sandbox' ! -name '*crashpad*' "
+            "| LC_ALL=C sort | head -n 1", quoted);
+        g_autofree char *found = run_cmd_capture(command, NULL);
+        if (found && g_str_has_prefix(found, "./")) rel_exec_target = g_strdup(found + 2);
+    }
 
-    // Atomic swap into ~/.local/opt/uapps/<app_id> (Also check legacy ~/.local/opt/rpm-apps/<app_id>)
+    g_autofree char *candidate = rel_exec_target ? g_build_filename(root_stage, rel_exec_target, NULL) : NULL;
+    g_autofree char *resolved = candidate ? realpath(candidate, NULL) : NULL;
     char *app_dir = g_build_filename(uapps_base, app_id, NULL);
-    char *legacy_base = get_legacy_rpm_base();
-    char *legacy_dir = g_build_filename(legacy_base, app_id, NULL);
-
-    gboolean is_update = g_file_test(app_dir, G_FILE_TEST_IS_DIR) || g_file_test(legacy_dir, G_FILE_TEST_IS_DIR);
-    if (out_is_update) *out_is_update = is_update;
-
-    if (g_file_test(legacy_dir, G_FILE_TEST_IS_DIR)) {
-        remove_dir_recursive(legacy_dir);
-    }
-    if (g_file_test(app_dir, G_FILE_TEST_IS_DIR)) {
-        remove_dir_recursive(app_dir);
-    }
-    g_free(legacy_dir);
-    g_free(legacy_base);
-
-    if (g_rename(stage_dir, app_dir) != 0) {
-        remove_dir_recursive(stage_dir);
-        *out_error = g_strdup("Failed to move staged package into ~/.local/opt/uapps.");
-        g_free(uapps_base); g_free(app_dir); g_free(stage_dir); g_free(root_stage);
-        return FALSE;
-    }
-
-    gint64 total_bytes = compute_dir_size_bytes(app_dir);
-
-    // Generate Universal Distro-Agnostic Launcher Wrapper (handles Debian multiarch, Fedora lib64, opt/, AppImage)
     char *launcher_path = g_build_filename(app_dir, "launcher.sh", NULL);
-    char *final_exec_in_root = g_build_filename(app_dir, "root", rel_exec_target, NULL);
-
-    char *launcher_content = g_strdup_printf(
-        "#!/usr/bin/env bash\n"
-        "# Auto-generated by Astro Universal App Installer for %s (%s • v%s)\n"
-        "set -euo pipefail\n"
-        "APP_ROOT=\"%s/root\"\n"
-        "export PATH=\"$APP_ROOT/usr/bin:$APP_ROOT/bin:$APP_ROOT/usr/games:$PATH\"\n"
-        "export LD_LIBRARY_PATH=\"$APP_ROOT/usr/lib64:$APP_ROOT/usr/lib:$APP_ROOT/usr/lib/x86_64-linux-gnu:$APP_ROOT/lib/x86_64-linux-gnu:$APP_ROOT/usr/lib/%s:$APP_ROOT/opt/%s:${LD_LIBRARY_PATH:-}\"\n"
-        "export XDG_DATA_DIRS=\"$APP_ROOT/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}\"\n"
-        "TARGET=\"%s\"\n"
-        "RESOLVED=\"$(readlink -f \"$TARGET\" 2>/dev/null || echo \"$TARGET\")\"\n"
-        "exec \"$RESOLVED\" \"$@\"\n",
-        display_name, badge, pkg_version, app_dir, app_id, app_id, final_exec_in_root
-    );
-    g_file_set_contents(launcher_path, launcher_content, -1, NULL);
-    g_chmod(launcher_path, 0755);
-    g_free(launcher_content);
-    g_free(final_exec_in_root);
-
-    // Symlink CLI command in ~/.local/bin/<app_id>
-    char *bin_dir = get_bin_dir();
-    g_mkdir_with_parents(bin_dir, 0755);
-    char *cli_link = g_build_filename(bin_dir, app_id, NULL);
-    unlink(cli_link);
-    if (symlink(launcher_path, cli_link) != 0) {
-        // non-fatal
-    }
-    g_free(cli_link);
-    g_free(bin_dir);
-
-    // Install icon in ~/.local/share/icons/hicolor/512x512/apps/
     char *final_icon_in_app = g_build_filename(app_dir, g_strdup_printf("icon%s", icon_ext), NULL);
-    char *icons_dir = get_icons_dir();
-    g_mkdir_with_parents(icons_dir, 0755);
-    char *theme_icon_path = g_build_filename(icons_dir, g_strdup_printf("astro-uapp-%s%s", app_id, icon_ext), NULL);
-    const char *desktop_icon_val = "application-x-executable";
-    if (g_file_test(final_icon_in_app, G_FILE_TEST_IS_REGULAR)) {
-        copy_file_simple(final_icon_in_app, theme_icon_path);
-        desktop_icon_val = final_icon_in_app;
-    }
-    g_free(theme_icon_path);
-    g_free(icons_dir);
-
-    // Remove legacy astro-rpm-<app_id>.desktop if upgrading from rpm-app
     char *apps_dir = get_applications_dir();
-    g_mkdir_with_parents(apps_dir, 0755);
-    char *legacy_dt = g_build_filename(apps_dir, g_strdup_printf("astro-rpm-%s.desktop", app_id), NULL);
-    g_unlink(legacy_dt);
-    g_free(legacy_dt);
-
-    // Write Desktop Entry in ~/.local/share/applications/astro-uapp-<app_id>.desktop
     char *desktop_filename = g_strdup_printf("astro-uapp-%s.desktop", app_id);
     char *desktop_dest = g_build_filename(apps_dir, desktop_filename, NULL);
-
-    GString *dt = g_string_new("[Desktop Entry]\n");
-    g_string_append(dt, "Version=1.0\n");
-    g_string_append(dt, "Type=Application\n");
-    g_string_append_printf(dt, "Name=%s\n", display_name);
-    g_string_append_printf(dt, "Comment=%s\n", desktop_comment);
-    g_string_append_printf(dt, "Exec=%s %%U\n", launcher_path);
-    g_string_append_printf(dt, "Icon=%s\n", desktop_icon_val);
-    g_string_append(dt, "Terminal=false\n");
-    g_string_append(dt, "StartupNotify=true\n");
-    g_string_append_printf(dt, "Categories=%s\n", desktop_categories);
-    if (desktop_wmclass && *desktop_wmclass) {
-        g_string_append_printf(dt, "StartupWMClass=%s\n", desktop_wmclass);
-    } else {
-        g_string_append_printf(dt, "StartupWMClass=%s\n", display_name);
-    }
-    if (desktop_mime && *desktop_mime) {
-        g_string_append_printf(dt, "MimeType=%s\n", desktop_mime);
-    }
-    g_string_append_printf(dt, "X-Astro-UApp-Id=%s\n", app_id);
-    g_string_append_printf(dt, "X-Astro-UApp-Format=%s\n", badge);
-    g_string_append_printf(dt, "X-Astro-UApp-Version=%s\n", pkg_version);
-
-    g_file_set_contents(desktop_dest, dt->str, -1, NULL);
-    g_chmod(desktop_dest, 0755);
-    g_string_free(dt, TRUE);
-
-    // Save metadata.ini
-    char *meta_ini_path = g_build_filename(app_dir, "metadata.ini", NULL);
-    GDateTime *now = g_date_time_new_now_local();
+    char *meta_ini_path = g_build_filename(stage_dir, "metadata.ini", NULL);
+    g_autofree char *staged_launcher = g_build_filename(stage_dir, "launcher.sh", NULL);
+    g_autoptr(GDateTime) now = g_date_time_new_now_local();
     char *date_str = g_date_time_format(now, "%Y-%m-%d %H:%M");
-    g_date_time_unref(now);
+    g_autoptr(GKeyFile) mkf = g_key_file_new();
+    g_autoptr(GKeyFile) dt = g_key_file_new();
+    gboolean success = FALSE;
 
-    GKeyFile *mkf = g_key_file_new();
-    g_key_file_set_string(mkf, "App", "AppId", app_id);
-    g_key_file_set_string(mkf, "App", "Name", display_name);
-    g_key_file_set_string(mkf, "App", "Version", pkg_version);
-    g_key_file_set_string(mkf, "App", "Format", badge);
-    g_key_file_set_string(mkf, "App", "Summary", desktop_comment);
-    g_key_file_set_string(mkf, "App", "IconPath", final_icon_in_app);
-    g_key_file_set_string(mkf, "App", "ExecPath", launcher_path);
-    g_key_file_set_string(mkf, "App", "DesktopFile", desktop_dest);
-    g_key_file_set_string(mkf, "App", "InstallDate", date_str);
-    g_key_file_set_int64(mkf, "App", "SizeBytes", total_bytes);
-    g_key_file_save_to_file(mkf, meta_ini_path, NULL);
-    g_key_file_free(mkf);
+    {
+        if (!canonical_root || !is_inside(canonical_root, resolved) ||
+            !g_file_test(resolved, G_FILE_TEST_IS_REGULAR) || access(resolved, X_OK) != 0 ||
+            !valid_app_id(app_id)) {
+            *out_error = g_strdup("The package has no supported executable or application ID.");
+            goto finish;
+        }
 
-    refresh_desktop_databases();
+        if (!check_elf_architecture(resolved, out_error)) goto finish;
 
-    *out_app_id = g_strdup(app_id);
-    *out_name = g_strdup(display_name);
-    *out_version = g_strdup(pkg_version);
-    *out_icon_path = g_strdup(final_icon_in_app);
+        g_autofree char *app_root = g_build_filename(app_dir, "root", NULL);
+        g_autofree char *target = g_build_filename(app_root, resolved + strlen(canonical_root) + 1, NULL);
+        g_autofree char *quoted_root = g_shell_quote(app_root);
+        g_autofree char *quoted_target = g_shell_quote(target);
+        g_autofree char *launcher_content = g_strdup_printf(
+            "#!/bin/sh\n"
+            "APP_ROOT=%s\n"
+            "export PATH=\"$APP_ROOT/usr/bin:$APP_ROOT/bin:$PATH\"\n"
+            "export LD_LIBRARY_PATH=\"$APP_ROOT/usr/lib64:$APP_ROOT/usr/lib:$APP_ROOT/usr/lib/x86_64-linux-gnu:$APP_ROOT/usr/lib/aarch64-linux-gnu:$APP_ROOT/usr/lib/%s:$APP_ROOT/opt/%s${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n"
+            "export XDG_DATA_DIRS=\"$APP_ROOT/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}\"\n"
+            "exec %s \"$@\"\n", quoted_root, app_id, app_id, quoted_target);
+        g_autofree char *desktop_exec = desktop_exec_value(launcher_path);
+        g_autofree char *staged_icon = g_build_filename(stage_dir, g_strdup_printf("icon%s", icon_ext), NULL);
+        if (!g_file_set_contents(staged_launcher, launcher_content, -1, NULL) ||
+            g_chmod(staged_launcher, 0755) != 0) {
+            *out_error = g_strdup("Could not create the application launcher.");
+            goto finish;
+        }
+
+        g_key_file_set_string(dt, "Desktop Entry", "Type", "Application");
+        g_key_file_set_string(dt, "Desktop Entry", "Name", display_name);
+        g_key_file_set_string(dt, "Desktop Entry", "Comment", desktop_comment);
+        g_key_file_set_string(dt, "Desktop Entry", "Exec", desktop_exec);
+        g_key_file_set_string(dt, "Desktop Entry", "Icon", g_file_test(staged_icon, G_FILE_TEST_IS_REGULAR)
+                              ? final_icon_in_app : "application-x-executable");
+        g_key_file_set_string(dt, "Desktop Entry", "Categories", desktop_categories);
+        g_key_file_set_boolean(dt, "Desktop Entry", "Terminal", FALSE);
+        if (desktop_wmclass && *desktop_wmclass)
+            g_key_file_set_string(dt, "Desktop Entry", "StartupWMClass", desktop_wmclass);
+        if (desktop_mime && *desktop_mime)
+            g_key_file_set_string(dt, "Desktop Entry", "MimeType", desktop_mime);
+        g_key_file_set_string(dt, "Desktop Entry", "X-Astro-UApp-Id", app_id);
+
+        g_key_file_set_string(mkf, "App", "AppId", app_id);
+        g_key_file_set_string(mkf, "App", "Name", display_name);
+        g_key_file_set_string(mkf, "App", "Version", pkg_version);
+        g_key_file_set_string(mkf, "App", "Format", badge);
+        g_key_file_set_string(mkf, "App", "Summary", desktop_comment);
+        g_key_file_set_string(mkf, "App", "IconPath", final_icon_in_app);
+        g_key_file_set_string(mkf, "App", "ExecPath", launcher_path);
+        g_key_file_set_string(mkf, "App", "DesktopFile", desktop_dest);
+        g_key_file_set_string(mkf, "App", "InstallDate", date_str);
+        g_key_file_set_int64(mkf, "App", "SizeBytes", compute_dir_size_bytes(stage_dir));
+        if (!g_key_file_save_to_file(mkf, meta_ini_path, NULL)) {
+            *out_error = g_strdup("Could not save the app manifest.");
+            goto finish;
+        }
+        success = register_app(stage_dir, app_dir, app_id, desktop_dest, launcher_path, dt,
+                               out_is_update, out_error);
+    }
+
+finish:
+    if (!success) remove_dir_recursive(stage_dir);
+    else refresh_desktop_databases();
+
+    if (success) {
+        *out_app_id = g_strdup(app_id);
+        *out_name = g_strdup(display_name);
+        *out_version = g_strdup(pkg_version);
+        *out_icon_path = g_strdup(final_icon_in_app);
+    }
 
     g_free(date_str);
     g_free(meta_ini_path);
@@ -1017,147 +1045,82 @@ static gboolean perform_universal_install(
     g_free(pkg_summary);
     g_free(app_id);
 
-    return TRUE;
+    return success;
 }
 
 // ----------------------------------------------------------------------------
 // Dual-Mode Uninstall Engine (Keep User Data vs. Complete Purge)
 // ----------------------------------------------------------------------------
 
-static void purge_matching_subdirs(const char *parent_dir, const char *app_id, const char *app_name) {
-    if (!parent_dir || !g_file_test(parent_dir, G_FILE_TEST_IS_DIR)) return;
-    GDir *dir = g_dir_open(parent_dir, 0, NULL);
-    if (!dir) return;
-
-    char *id_lower = g_ascii_strdown(app_id ? app_id : "", -1);
-    char *name_lower = g_ascii_strdown(app_name ? app_name : "", -1);
-    GString *name_compact = g_string_new("");
-    for (const char *p = name_lower; *p; p++) {
-        if (!isspace((unsigned char)*p)) g_string_append_c(name_compact, *p);
+static gboolean valid_flatpak_ref(const char *ref) {
+    if (!ref) return FALSE;
+    if (g_str_has_prefix(ref, "app/")) ref += 4;
+    g_auto(GStrv) parts = g_strsplit(ref, "/", -1);
+    if (g_strv_length(parts) != 3 || !strchr(parts[0], '.')) return FALSE;
+    for (unsigned i = 0; i < 3; i++) {
+        if (!g_ascii_isalnum(parts[i][0]) || strstr(parts[i], "..")) return FALSE;
+        for (const char *c = parts[i]; *c; c++)
+            if (!g_ascii_isalnum(*c) && !strchr("._-", *c)) return FALSE;
     }
-
-    const char *entry;
-    while ((entry = g_dir_read_name(dir)) != NULL) {
-        if (entry[0] == '.') continue;
-        char *entry_lower = g_ascii_strdown(entry, -1);
-
-        gboolean match = FALSE;
-        if (*id_lower && strcmp(entry_lower, id_lower) == 0) match = TRUE;
-        else if (*name_lower && strcmp(entry_lower, name_lower) == 0) match = TRUE;
-        else if (name_compact->len > 2 && strcmp(entry_lower, name_compact->str) == 0) match = TRUE;
-        else if (*id_lower && strlen(id_lower) >= 4) {
-            char *dot_suffix = g_strdup_printf(".%s", id_lower);
-            if (g_str_has_suffix(entry_lower, dot_suffix)) match = TRUE;
-            g_free(dot_suffix);
-        }
-
-        if (match) {
-            char *target = g_build_filename(parent_dir, entry, NULL);
-            remove_dir_recursive(target);
-            g_free(target);
-        }
-        g_free(entry_lower);
-    }
-
-    g_string_free(name_compact, TRUE);
-    g_free(id_lower);
-    g_free(name_lower);
-    g_dir_close(dir);
+    return TRUE;
 }
 
 static gboolean perform_universal_uninstall(const char *app_id, gboolean purge_data, char **out_error) {
-    char *uapps_base = get_uapps_base();
-    char *legacy_base = get_legacy_rpm_base();
-    char *app_dir = g_build_filename(uapps_base, app_id, NULL);
-
-    if (!g_file_test(app_dir, G_FILE_TEST_IS_DIR)) {
-        g_free(app_dir);
-        app_dir = g_build_filename(legacy_base, app_id, NULL);
-        if (!g_file_test(app_dir, G_FILE_TEST_IS_DIR)) {
-            if (out_error) *out_error = g_strdup_printf("Application '%s' is not installed.", app_id);
-            g_free(uapps_base);
-            g_free(legacy_base);
-            g_free(app_dir);
+    if (g_str_has_prefix(app_id, "flatpak:")) {
+        const char *ref = app_id + strlen("flatpak:");
+        if (!valid_flatpak_ref(ref)) {
+            *out_error = g_strdup("Invalid Flatpak application reference.");
             return FALSE;
         }
+        const char *args[] = {"flatpak", "uninstall", "--user", "--app",
+                              "--noninteractive", purge_data ? "--delete-data" : ref,
+                              purge_data ? ref : NULL, NULL};
+        return run_argv(args, G_SUBPROCESS_FLAGS_NONE, out_error);
     }
-
-    char *app_name = NULL;
-    char *meta_path = g_build_filename(app_dir, "metadata.ini", NULL);
-    if (g_file_test(meta_path, G_FILE_TEST_IS_REGULAR)) {
-        GKeyFile *kf = g_key_file_new();
-        if (g_key_file_load_from_file(kf, meta_path, G_KEY_FILE_NONE, NULL)) {
-            app_name = g_key_file_get_string(kf, "App", "Name", NULL);
-        }
-        g_key_file_free(kf);
+    if (!valid_app_id(app_id)) {
+        *out_error = g_strdup("Invalid application ID. Choose an ID shown by uapp --list.");
+        return FALSE;
     }
-    g_free(meta_path);
-    if (!app_name) app_name = g_strdup(app_id);
-
-    // Remove desktop entries (both astro-uapp-* and legacy astro-rpm-*)
-    char *apps_dir = get_applications_dir();
-    char *dt1 = g_build_filename(apps_dir, g_strdup_printf("astro-uapp-%s.desktop", app_id), NULL);
-    char *dt2 = g_build_filename(apps_dir, g_strdup_printf("astro-rpm-%s.desktop", app_id), NULL);
-    g_unlink(dt1);
-    g_unlink(dt2);
-    g_free(dt1);
-    g_free(dt2);
-    g_free(apps_dir);
-
-    // Remove CLI symlink
-    char *bin_dir = get_bin_dir();
-    char *cli_link = g_build_filename(bin_dir, app_id, NULL);
-    g_unlink(cli_link);
-    g_free(cli_link);
-    g_free(bin_dir);
-
-    // Remove icons
-    char *icons_dir = get_icons_dir();
-    const char *ic_prefixes[] = {"astro-uapp-", "astro-rpm-", NULL};
-    const char *ic_exts[] = {".png", ".svg", NULL};
-    for (int p = 0; ic_prefixes[p]; p++) {
-        for (int e = 0; ic_exts[e]; e++) {
-            char *ic = g_build_filename(icons_dir, g_strdup_printf("%s%s%s", ic_prefixes[p], app_id, ic_exts[e]), NULL);
-            g_unlink(ic);
-            g_free(ic);
-        }
-    }
-    g_free(icons_dir);
-
-    remove_dir_recursive(app_dir);
-
     if (purge_data) {
-        const char *home = g_get_home_dir();
-        char *cfg_dir = g_build_filename(home, ".config", NULL);
-        char *cache_dir = g_build_filename(home, ".cache", NULL);
-        char *share_dir = g_build_filename(home, ".local", "share", NULL);
-        char *state_dir = g_build_filename(home, ".local", "state", NULL);
-
-        purge_matching_subdirs(cfg_dir, app_id, app_name);
-        purge_matching_subdirs(cache_dir, app_id, app_name);
-        purge_matching_subdirs(share_dir, app_id, app_name);
-        purge_matching_subdirs(state_dir, app_id, app_name);
-
-        if (app_id && strlen(app_id) >= 3) {
-            char *dot_dir = g_build_filename(home, g_strdup_printf(".%s", app_id), NULL);
-            if (g_file_test(dot_dir, G_FILE_TEST_IS_DIR)) {
-                remove_dir_recursive(dot_dir);
-            }
-            g_free(dot_dir);
-        }
-
-        g_free(cfg_dir);
-        g_free(cache_dir);
-        g_free(share_dir);
-        g_free(state_dir);
+        *out_error = g_strdup("Only Flatpak can verify which user data it owns. Use --uninstall to preserve your settings.");
+        return FALSE;
     }
 
-    refresh_desktop_databases();
+    __attribute__((cleanup(close_lock))) int registry_lock = lock_installs(out_error);
+    if (registry_lock < 0) return FALSE;
+    g_autofree char *base = get_uapps_base();
+    g_autofree char *legacy = get_legacy_rpm_base();
+    g_autofree char *app = g_build_filename(base, app_id, NULL);
+    gboolean is_legacy = FALSE;
+    if (!managed_app(app, app_id)) {
+        g_free(g_steal_pointer(&app));
+        app = g_build_filename(legacy, app_id, NULL);
+        is_legacy = TRUE;
+    }
+    if (!managed_app(app, app_id)) {
+        *out_error = g_strdup("No managed application with that ID.");
+        return FALSE;
+    }
+    g_autofree char *apps = get_applications_dir();
+    g_autofree char *desktop_name = g_strdup_printf(is_legacy ? "astro-rpm-%s.desktop" : "astro-uapp-%s.desktop", app_id);
+    g_autofree char *desktop = g_build_filename(apps, desktop_name, NULL);
+    g_autofree char *bin = get_bin_dir();
+    g_autofree char *link = g_build_filename(bin, app_id, NULL);
+    g_autofree char *expected = g_build_filename(app, "launcher.sh", NULL);
+    g_autofree char *points_to = g_file_read_link(link, NULL);
+    if (!remove_dir_recursive(app)) {
+        *out_error = g_strdup("Could not remove the application files.");
+        return FALSE;
+    }
 
-    g_free(app_name);
-    g_free(uapps_base);
-    g_free(legacy_base);
-    g_free(app_dir);
+    gboolean removed = TRUE;
+    if (desktop_owned(desktop, app_id) && g_unlink(desktop) != 0) removed = FALSE;
+    if (g_strcmp0(points_to, expected) == 0 && g_unlink(link) != 0) removed = FALSE;
+    if (!removed) {
+        *out_error = g_strdup("App files were removed, but a desktop or command shortcut could not be removed.");
+        return FALSE;
+    }
+    refresh_desktop_databases();
     return TRUE;
 }
 
@@ -1168,10 +1131,10 @@ static void scan_apps_in_dir(const char *base_dir, const char *default_badge, GP
 
     const char *entry;
     while ((entry = g_dir_read_name(dir)) != NULL) {
-        if (entry[0] == '.') continue;
+        if (!valid_app_id(entry)) continue;
         char *app_dir = g_build_filename(base_dir, entry, NULL);
         char *meta_path = g_build_filename(app_dir, "metadata.ini", NULL);
-        if (g_file_test(meta_path, G_FILE_TEST_IS_REGULAR)) {
+        if (managed_app(app_dir, entry)) {
             GKeyFile *kf = g_key_file_new();
             if (g_key_file_load_from_file(kf, meta_path, G_KEY_FILE_NONE, NULL)) {
                 InstalledApp *info = g_new0(InstalledApp, 1);
@@ -1197,12 +1160,38 @@ static void scan_apps_in_dir(const char *base_dir, const char *default_badge, GP
     g_dir_close(dir);
 }
 
+static void list_user_flatpaks(GPtrArray *list) {
+    g_autofree char *flatpak = g_find_program_in_path("flatpak");
+    if (!flatpak) return;
+    const char *args[] = {flatpak, "list", "--user", "--app", "--columns=ref,name,version", NULL};
+    g_autoptr(GSubprocess) child = g_subprocess_newv(args,
+        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
+    g_autofree char *output = NULL;
+    if (!child || !g_subprocess_communicate_utf8(child, NULL, NULL, &output, NULL, NULL) ||
+        !g_subprocess_get_successful(child)) return;
+    g_auto(GStrv) rows = g_strsplit(output, "\n", -1);
+    for (unsigned i = 0; rows[i]; i++) {
+        g_auto(GStrv) parts = g_strsplit(rows[i], "\t", 3);
+        unsigned count = g_strv_length(parts);
+        if (!count || !valid_flatpak_ref(parts[0])) continue;
+        InstalledApp *item = g_new0(InstalledApp, 1);
+        item->flatpak_ref = g_strdup(parts[0]);
+        item->app_id = g_strconcat("flatpak:", parts[0], NULL);
+        item->exec_path = g_strdup(item->app_id);
+        item->name = g_strdup(count > 1 && *parts[1] ? parts[1] : parts[0]);
+        item->version = g_strdup(count > 2 && *parts[2] ? parts[2] : "—");
+        item->format_badge = g_strdup("Flatpak");
+        g_ptr_array_add(list, item);
+    }
+}
+
 static GPtrArray *load_installed_apps(void) {
     GPtrArray *list = g_ptr_array_new_with_free_func((GDestroyNotify)free_installed_app);
     char *uapps_base = get_uapps_base();
     char *legacy_base = get_legacy_rpm_base();
     scan_apps_in_dir(uapps_base, "Universal", list);
     scan_apps_in_dir(legacy_base, "RPM", list);
+    list_user_flatpaks(list);
     g_free(uapps_base);
     g_free(legacy_base);
     return list;
@@ -1280,13 +1269,17 @@ static void on_launch_app_clicked(GtkButton *btn, gpointer user_data) {
     (void)btn;
     const char *exec_path = (const char *)user_data;
     if (!exec_path || !*exec_path) return;
-    char *quoted = g_shell_quote(exec_path);
-    char *cmd = g_strdup_printf("(%s >/dev/null 2>&1 &)", quoted);
-    int code = 0;
-    char *out = run_cmd_capture(cmd, &code);
-    g_free(out);
-    g_free(cmd);
-    g_free(quoted);
+    const char *args[] = {exec_path, NULL, NULL, NULL, NULL};
+    if (g_str_has_prefix(exec_path, "flatpak:")) {
+        const char *ref = exec_path + strlen("flatpak:");
+        if (!valid_flatpak_ref(ref)) return;
+        args[0] = "flatpak";
+        args[1] = "run";
+        args[2] = "--user";
+        args[3] = ref;
+    }
+    g_autoptr(GSubprocess) process = g_subprocess_newv(args, G_SUBPROCESS_FLAGS_NONE, NULL);
+    (void)process;
 }
 
 typedef struct {
@@ -1295,10 +1288,9 @@ typedef struct {
     char *app_name;
 } UninstallActionCtx;
 
-static void on_uninstall_dialog_response(GObject *source_object, GAsyncResult *res, gpointer user_data) {
-    AdwAlertDialog *dialog = ADW_ALERT_DIALOG(source_object);
+static void on_uninstall_dialog_response(AdwMessageDialog *dialog, const char *choice, gpointer user_data) {
+    (void)dialog;
     UninstallActionCtx *ctx = (UninstallActionCtx *)user_data;
-    const char *choice = adw_alert_dialog_choose_finish(dialog, res);
 
     if (!choice || strcmp(choice, "cancel") == 0) {
         g_free(ctx->app_id);
@@ -1312,7 +1304,7 @@ static void on_uninstall_dialog_response(GObject *source_object, GAsyncResult *r
 
     if (perform_universal_uninstall(ctx->app_id, purge_data, &err)) {
         char *msg = purge_data
-            ? g_strdup_printf("Completely uninstalled %s and wiped all user data & cache", ctx->app_name)
+            ? g_strdup_printf("Uninstalled %s and removed its Flatpak data", ctx->app_name)
             : g_strdup_printf("Uninstalled %s (user data & settings preserved)", ctx->app_name);
         show_toast(ctx->ui, msg);
         g_free(msg);
@@ -1335,39 +1327,28 @@ static void on_uninstall_app_clicked(GtkButton *btn, gpointer user_data) {
     if (!btn_ctx || !btn_ctx->ui) return;
 
     char *heading = g_strdup_printf("Uninstall %s?", btn_ctx->app_name);
-    char *body = g_strdup_printf(
-        "Choose whether to keep your %s settings & login data (in ~/.config and ~/.local/share) or delete everything completely.",
-        btn_ctx->app_name);
-
-    AdwDialog *dlg = adw_alert_dialog_new(heading, body);
+    gboolean flatpak = g_str_has_prefix(btn_ctx->app_id, "flatpak:");
+    GtkWidget *dlg = adw_message_dialog_new(GTK_WINDOW(btn_ctx->ui->window), heading, flatpak
+        ? "Choose whether Flatpak should keep or remove this app’s data."
+        : "This removes the managed app. Your personal settings and data will stay.");
     g_free(heading);
-    g_free(body);
-
-    adw_alert_dialog_add_responses(
-        ADW_ALERT_DIALOG(dlg),
-        "cancel", "Cancel",
-        "keep",   "Keep Data & Uninstall App",
-        "purge",  "Uninstall Completely (Delete All Data)",
-        NULL
-    );
-
-    adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dlg), "keep", ADW_RESPONSE_SUGGESTED);
-    adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dlg), "purge", ADW_RESPONSE_DESTRUCTIVE);
-    adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dlg), "keep");
-    adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dlg), "cancel");
+    adw_message_dialog_add_responses(ADW_MESSAGE_DIALOG(dlg),
+        "cancel", "Cancel", "keep", "Uninstall and Keep Data", NULL);
+    if (flatpak) {
+        adw_message_dialog_add_response(ADW_MESSAGE_DIALOG(dlg), "purge", "Uninstall and Delete Data");
+        adw_message_dialog_set_response_appearance(ADW_MESSAGE_DIALOG(dlg), "purge", ADW_RESPONSE_DESTRUCTIVE);
+    }
+    adw_message_dialog_set_response_appearance(ADW_MESSAGE_DIALOG(dlg), "keep", ADW_RESPONSE_SUGGESTED);
+    adw_message_dialog_set_default_response(ADW_MESSAGE_DIALOG(dlg), "keep");
+    adw_message_dialog_set_close_response(ADW_MESSAGE_DIALOG(dlg), "cancel");
 
     UninstallActionCtx *async_ctx = g_new0(UninstallActionCtx, 1);
     async_ctx->ui = btn_ctx->ui;
     async_ctx->app_id = g_strdup(btn_ctx->app_id);
     async_ctx->app_name = g_strdup(btn_ctx->app_name);
 
-    adw_alert_dialog_choose(
-        ADW_ALERT_DIALOG(dlg),
-        GTK_WIDGET(btn_ctx->ui->window),
-        NULL,
-        on_uninstall_dialog_response,
-        async_ctx
-    );
+    g_signal_connect(dlg, "response", G_CALLBACK(on_uninstall_dialog_response), async_ctx);
+    gtk_window_present(GTK_WINDOW(dlg));
 }
 
 static void free_gstr_closure(gpointer data, GClosure *closure) {
@@ -1401,7 +1382,7 @@ static void refresh_installed_list(AppUI *ui) {
         AdwActionRow *empty_row = ADW_ACTION_ROW(adw_action_row_new());
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(empty_row), "No Applications Installed Yet");
         adw_action_row_set_subtitle(empty_row,
-            "Drag & drop any .deb, .rpm, .AppImage, .pkg.tar.zst, .apk, .flatpak, or .tar.gz above.");
+            "Drop a DEB, RPM, AppImage, Arch package, APK, Flatpak, or portable archive above.");
         GtkWidget *empty_icon = gtk_image_new_from_icon_name("package-x-generic-symbolic");
         gtk_image_set_pixel_size(GTK_IMAGE(empty_icon), 32);
         adw_action_row_add_prefix(empty_row, empty_icon);
@@ -1456,7 +1437,7 @@ static void refresh_installed_list(AppUI *ui) {
                               free_gstr_closure, 0);
 
         GtkWidget *uninstall_btn = gtk_button_new_from_icon_name("user-trash-symbolic");
-        gtk_widget_set_tooltip_text(uninstall_btn, "Uninstall App (Keep Data or Complete Purge)");
+        gtk_widget_set_tooltip_text(uninstall_btn, "Uninstall application");
         gtk_widget_add_css_class(uninstall_btn, "destructive-action");
         gtk_widget_add_css_class(uninstall_btn, "circular");
 
@@ -1583,6 +1564,64 @@ static void start_async_install(AppUI *ui, const char *pkg_path) {
 }
 
 // Drag & Drop Handlers
+typedef struct {
+    AppUI *ui;
+    char *path;
+} ReviewPackage;
+
+static void finish_review(AdwMessageDialog *dialog, const char *choice, gpointer data) {
+    (void)dialog;
+    ReviewPackage *review = data;
+    review->ui->is_busy = FALSE;
+    if (g_strcmp0(choice, "install") == 0) {
+        start_async_install(review->ui, review->path);
+    } else if (g_strcmp0(choice, "system") == 0) {
+        g_autofree char *quoted = g_shell_quote(review->path);
+        g_autofree char *command = g_strdup_printf("uapp --system %s", quoted);
+        gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(review->ui->window)), command);
+        show_toast(review->ui, "System install command copied. Run it in your terminal.");
+    }
+    g_free(review->path);
+    g_free(review);
+}
+
+static void review_package(AppUI *ui, const char *path) {
+    if (ui->is_busy) {
+        show_toast(ui, "Another installation or review is in progress.");
+        return;
+    }
+    PackageFormat format = detect_package_format(path);
+    if (format == PKG_FMT_UNKNOWN) {
+        show_toast(ui, "Unsupported package format.");
+        return;
+    }
+    g_autofree char *name = g_path_get_basename(path);
+    GStatBuf info;
+    if (g_stat(path, &info) != 0 || !S_ISREG(info.st_mode)) {
+        show_toast(ui, "Choose a local package file.");
+        return;
+    }
+    g_autofree char *size = format_size(info.st_size);
+    g_autofree char *text = g_strdup_printf(
+        "%s\n\nFormat: %s\nSize: %s\nScope: your account\n\nOnly install packages from a publisher you trust. "
+        "For a system install, use the native package manager through uapp --system in a terminal.",
+        name, format_to_badge(format), size);
+    GtkWidget *dialog = adw_message_dialog_new(GTK_WINDOW(ui->window), "Review package", text);
+    adw_message_dialog_add_responses(ADW_MESSAGE_DIALOG(dialog), "cancel", "Cancel",
+                                    "install", "Install for Me", NULL);
+    if (can_install_system_package(path))
+        adw_message_dialog_add_response(ADW_MESSAGE_DIALOG(dialog), "system", "Copy System Command");
+    adw_message_dialog_set_close_response(ADW_MESSAGE_DIALOG(dialog), "cancel");
+    adw_message_dialog_set_default_response(ADW_MESSAGE_DIALOG(dialog), "cancel");
+    adw_message_dialog_set_response_appearance(ADW_MESSAGE_DIALOG(dialog), "install", ADW_RESPONSE_SUGGESTED);
+    ReviewPackage *review = g_new0(ReviewPackage, 1);
+    review->ui = ui;
+    review->path = g_canonicalize_filename(path, NULL);
+    ui->is_busy = TRUE;
+    g_signal_connect(dialog, "response", G_CALLBACK(finish_review), review);
+    gtk_window_present(GTK_WINDOW(dialog));
+}
+
 static gboolean on_drop_accept(GtkDropTarget *target, const GValue *value, double x, double y, gpointer user_data) {
     (void)target; (void)x; (void)y;
     AppUI *ui = (AppUI *)user_data;
@@ -1595,7 +1634,7 @@ static gboolean on_drop_accept(GtkDropTarget *target, const GValue *value, doubl
             GFile *gfile = G_FILE(files->data);
             char *path = g_file_get_path(gfile);
             if (path) {
-                start_async_install(ui, path);
+                review_package(ui, path);
                 g_free(path);
                 return TRUE;
             }
@@ -1605,7 +1644,7 @@ static gboolean on_drop_accept(GtkDropTarget *target, const GValue *value, doubl
         if (gfile) {
             char *path = g_file_get_path(gfile);
             if (path) {
-                start_async_install(ui, path);
+                review_package(ui, path);
                 g_free(path);
                 return TRUE;
             }
@@ -1627,25 +1666,26 @@ static void on_drop_leave(GtkDropTarget *target, gpointer user_data) {
     gtk_widget_remove_css_class(ui->drop_box, "drop-zone-active");
 }
 
-static void on_file_dialog_ready(GObject *source, GAsyncResult *result, gpointer user_data) {
-    GtkFileDialog *dialog = GTK_FILE_DIALOG(source);
+static void on_file_dialog_ready(GtkNativeDialog *dialog, int response, gpointer user_data) {
     AppUI *ui = (AppUI *)user_data;
-    GFile *file = gtk_file_dialog_open_finish(dialog, result, NULL);
+    GFile *file = response == GTK_RESPONSE_ACCEPT
+        ? gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog)) : NULL;
     if (file) {
         char *path = g_file_get_path(file);
         if (path) {
-            start_async_install(ui, path);
+            review_package(ui, path);
             g_free(path);
         }
         g_object_unref(file);
     }
+    g_object_unref(dialog);
 }
 
 static void on_browse_clicked(GtkButton *btn, gpointer user_data) {
     (void)btn;
     AppUI *ui = (AppUI *)user_data;
-    GtkFileDialog *dialog = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dialog, "Select Linux Application Package (.deb, .rpm, .AppImage, .pkg.tar.zst, .flatpak, .tar.*)");
+    GtkFileChooserNative *dialog = gtk_file_chooser_native_new("Choose Linux Package",
+        GTK_WINDOW(ui->window), GTK_FILE_CHOOSER_ACTION_OPEN, "Review", "Cancel");
 
     GtkFileFilter *filter = gtk_file_filter_new();
     gtk_file_filter_set_name(filter, "All Linux App Packages (.deb, .rpm, .AppImage, .pkg.tar.zst, .apk, .flatpak, .tar.*, .zip)");
@@ -1658,22 +1698,19 @@ static void on_browse_clicked(GtkButton *btn, gpointer user_data) {
         gtk_file_filter_add_pattern(filter, patterns[i]);
     }
 
-    GListStore *filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
-    g_list_store_append(filters, filter);
-    gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
+    gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
     g_object_unref(filter);
-    g_object_unref(filters);
 
     char *dl_dir = g_build_filename(g_get_home_dir(), "Downloads", NULL);
     if (g_file_test(dl_dir, G_FILE_TEST_IS_DIR)) {
         GFile *init_folder = g_file_new_for_path(dl_dir);
-        gtk_file_dialog_set_initial_folder(dialog, init_folder);
+        gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dialog), init_folder, NULL);
         g_object_unref(init_folder);
     }
     g_free(dl_dir);
 
-    gtk_file_dialog_open(dialog, GTK_WINDOW(ui->window), NULL, on_file_dialog_ready, ui);
-    g_object_unref(dialog);
+    g_signal_connect(dialog, "response", G_CALLBACK(on_file_dialog_ready), ui);
+    gtk_native_dialog_show(GTK_NATIVE_DIALOG(dialog));
 }
 
 static char *PENDING_STARTUP_PKG = NULL;
@@ -1681,7 +1718,7 @@ static char *PENDING_STARTUP_PKG = NULL;
 static gboolean trigger_startup_pkg(gpointer user_data) {
     AppUI *ui = (AppUI *)user_data;
     if (PENDING_STARTUP_PKG) {
-        start_async_install(ui, PENDING_STARTUP_PKG);
+        review_package(ui, PENDING_STARTUP_PKG);
         g_free(PENDING_STARTUP_PKG);
         PENDING_STARTUP_PKG = NULL;
     }
@@ -1692,26 +1729,34 @@ static void on_info_clicked(GtkButton *btn, gpointer user_data) {
     (void)btn;
     AppUI *ui = (AppUI *)user_data;
 
-    AdwAboutDialog *about = ADW_ABOUT_DIALOG(adw_about_dialog_new());
-    adw_about_dialog_set_application_name(about, "Universal Linux App Installer");
-    adw_about_dialog_set_application_icon(about, "com.astro.UniversalAppInstaller");
-    adw_about_dialog_set_developer_name(about, "Saurav Kumar (@cyberhavik)");
-    adw_about_dialog_set_version(about, "v1.0.0");
-    adw_about_dialog_set_comments(about,
+    AdwAboutWindow *about = ADW_ABOUT_WINDOW(adw_about_window_new());
+    adw_about_window_set_application_name(about, "Universal Linux App Installer");
+    adw_about_window_set_application_icon(about, "com.astro.UniversalAppInstaller");
+    adw_about_window_set_developer_name(about, "Saurav Kumar (@cyberhavik)");
+    adw_about_window_set_version(about, "v" UAPP_VERSION);
+    adw_about_window_set_comments(about,
         "macOS-Style Drag & Drop Universal Linux Package Installer & Uninstaller (.deb, .rpm, .AppImage, .pkg.tar.zst, .apk, .flatpak, .tar.gz) — Built in Native C with GTK4 & Libadwaita.");
-    adw_about_dialog_set_website(about, "https://github.com/cyberhavik/universal-linux-app-installer");
-    adw_about_dialog_set_issue_url(about, "https://github.com/cyberhavik/universal-linux-app-installer/issues");
-    adw_about_dialog_set_support_url(about, "https://github.com/cyberhavik");
-    adw_about_dialog_set_copyright(about, "© 2026 Saurav Kumar (cyberhavik)");
-    adw_about_dialog_set_license_type(about, GTK_LICENSE_MIT_X11);
+    adw_about_window_set_website(about, "https://github.com/cyberhavik/universal-linux-app-installer");
+    adw_about_window_set_issue_url(about, "https://github.com/cyberhavik/universal-linux-app-installer/issues");
+    adw_about_window_set_support_url(about, "https://github.com/cyberhavik");
+    adw_about_window_set_copyright(about, "© 2026 Saurav Kumar (cyberhavik)");
+    adw_about_window_set_license_type(about, GTK_LICENSE_MIT_X11);
 
-    adw_about_dialog_add_link(about, "GitHub Profile (@cyberhavik)", "https://github.com/cyberhavik");
-    adw_about_dialog_add_link(about, "Universal Linux App Installer Repository", "https://github.com/cyberhavik/universal-linux-app-installer");
+    adw_about_window_add_link(about, "GitHub Profile (@cyberhavik)", "https://github.com/cyberhavik");
+    adw_about_window_add_link(about, "Universal Linux App Installer Repository", "https://github.com/cyberhavik/universal-linux-app-installer");
 
     const char *devs[] = { "Saurav Kumar (cyberhavik) https://github.com/cyberhavik", NULL };
-    adw_about_dialog_set_developers(about, devs);
+    adw_about_window_set_developers(about, devs);
 
-    adw_dialog_present(ADW_DIALOG(about), GTK_WIDGET(ui->window));
+    gtk_window_set_transient_for(GTK_WINDOW(about), GTK_WINDOW(ui->window));
+    gtk_window_set_modal(GTK_WINDOW(about), TRUE);
+    gtk_window_present(GTK_WINDOW(about));
+}
+
+static gboolean on_close_request(GtkWindow *window, gpointer data) {
+    (void)window;
+    AppUI *ui = data;
+    return ui->is_busy;
 }
 
 static void on_activate(GtkApplication *app, gpointer user_data) {
@@ -1719,7 +1764,11 @@ static void on_activate(GtkApplication *app, gpointer user_data) {
     ui->app = app;
 
     GtkCssProvider *provider = gtk_css_provider_new();
+#if GTK_CHECK_VERSION(4, 12, 0)
     gtk_css_provider_load_from_string(provider, CUSTOM_CSS);
+#else
+    gtk_css_provider_load_from_data(provider, CUSTOM_CSS, -1);
+#endif
     gtk_style_context_add_provider_for_display(
         gdk_display_get_default(),
         GTK_STYLE_PROVIDER(provider),
@@ -1730,8 +1779,9 @@ static void on_activate(GtkApplication *app, gpointer user_data) {
     ui->window = ADW_APPLICATION_WINDOW(adw_application_window_new(app));
     gtk_window_set_title(GTK_WINDOW(ui->window), "Universal Linux App Installer");
     gtk_window_set_default_size(GTK_WINDOW(ui->window), 700, 650);
+    g_signal_connect(ui->window, "close-request", G_CALLBACK(on_close_request), ui);
 
-    AdwToolbarView *toolbar_view = ADW_TOOLBAR_VIEW(adw_toolbar_view_new());
+    GtkWidget *layout = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     AdwHeaderBar *header = ADW_HEADER_BAR(adw_header_bar_new());
 
     // Header browse button
@@ -1751,7 +1801,7 @@ static void on_activate(GtkApplication *app, gpointer user_data) {
     gtk_widget_add_css_class(ui->count_badge, "count-pill");
     adw_header_bar_pack_end(header, ui->count_badge);
 
-    adw_toolbar_view_add_top_bar(toolbar_view, GTK_WIDGET(header));
+    gtk_box_append(GTK_BOX(layout), GTK_WIDGET(header));
 
     ui->toast_overlay = ADW_TOAST_OVERLAY(adw_toast_overlay_new());
     GtkWidget *scrolled = gtk_scrolled_window_new();
@@ -1792,7 +1842,7 @@ static void on_activate(GtkApplication *app, gpointer user_data) {
     gtk_box_append(GTK_BOX(graphic_row), arrow_lbl);
     gtk_box_append(GTK_BOX(graphic_row), apps_icon);
 
-    GtkWidget *drop_title = gtk_label_new("Drag & Drop Any Linux App Here");
+    GtkWidget *drop_title = gtk_label_new("Drop a Linux Package Here");
     gtk_widget_add_css_class(drop_title, "drop-title");
 
     // Supported format pills row
@@ -1805,7 +1855,7 @@ static void on_activate(GtkApplication *app, gpointer user_data) {
         gtk_box_append(GTK_BOX(pills_row), p);
     }
 
-    GtkWidget *drop_sub = gtk_label_new("Works across Fedora, Ubuntu, Debian, Arch & any Linux distro — zero password or manual setup");
+    GtkWidget *drop_sub = gtk_label_new("Review and install compatible packages for your account");
     gtk_widget_add_css_class(drop_sub, "drop-subtitle");
     gtk_label_set_wrap(GTK_LABEL(drop_sub), TRUE);
     gtk_label_set_justify(GTK_LABEL(drop_sub), GTK_JUSTIFY_CENTER);
@@ -1861,7 +1911,7 @@ static void on_activate(GtkApplication *app, gpointer user_data) {
     AdwPreferencesGroup *installed_group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
     adw_preferences_group_set_title(installed_group, "Installed Applications");
     adw_preferences_group_set_description(installed_group,
-        "Click Open to launch, or click the red Trash button to uninstall (Keep Data or Delete All Data).");
+        "Open or remove apps managed by uapp and user-installed Flatpaks.");
 
     ui->installed_list = GTK_LIST_BOX(gtk_list_box_new());
     gtk_list_box_set_selection_mode(ui->installed_list, GTK_SELECTION_NONE);
@@ -1873,8 +1923,9 @@ static void on_activate(GtkApplication *app, gpointer user_data) {
     adw_clamp_set_child(clamp, main_vbox);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), GTK_WIDGET(clamp));
     adw_toast_overlay_set_child(ui->toast_overlay, scrolled);
-    adw_toolbar_view_set_content(toolbar_view, GTK_WIDGET(ui->toast_overlay));
-    adw_application_window_set_content(ui->window, GTK_WIDGET(toolbar_view));
+    gtk_widget_set_vexpand(GTK_WIDGET(ui->toast_overlay), TRUE);
+    gtk_box_append(GTK_BOX(layout), GTK_WIDGET(ui->toast_overlay));
+    adw_application_window_set_content(ui->window, layout);
 
     refresh_installed_list(ui);
     gtk_window_present(GTK_WINDOW(ui->window));
@@ -1892,25 +1943,44 @@ static void print_cli_help(void) {
     printf("\033[1;36m╭──────────────────────────────────────────────────────────────────────╮\033[0m\n");
     printf("\033[1;36m│\033[0m  \033[1;35muapp\033[0m — Universal Linux Drag & Drop App Installer (Native C / GTK4)  \033[1;36m│\033[0m\n");
     printf("\033[1;36m╰──────────────────────────────────────────────────────────────────────╯\033[0m\n");
-    printf("  \033[1;33mSupported Formats on ANY Linux Distro:\033[0m\n");
-    printf("    • \033[1;32m.deb\033[0m          (Ubuntu, Debian, Mint, Pop!_OS — works even on Fedora/Arch!)\n");
-    printf("    • \033[1;32m.rpm\033[0m          (Fedora, RHEL, openSUSE — works even on Ubuntu/Arch!)\n");
-    printf("    • \033[1;32m.AppImage\033[0m     (Universal AppImage with desktop launcher & icon extraction)\n");
+    printf("  \033[1;33mSupported package formats (host compatibility varies):\033[0m\n");
+    printf("    • \033[1;32m.deb\033[0m          (Ubuntu, Debian, Mint, Pop!_OS)\n");
+    printf("    • \033[1;32m.rpm\033[0m          (Fedora, RHEL, openSUSE)\n");
+    printf("    • \033[1;32m.AppImage\033[0m     (Universal AppImage with desktop launcher)\n");
     printf("    • \033[1;32m.pkg.tar.zst\033[0m  (Arch Linux, Manjaro, CachyOS packages)\n");
     printf("    • \033[1;32m.apk\033[0m          (Alpine / Chimera Linux packages)\n");
     printf("    • \033[1;32m.flatpak\033[0m      (Single-file Flatpak bundles)\n");
     printf("    • \033[1;32m.tar.* / .zip\033[0m (Portable Linux application tarballs & archives)\n\n");
     printf("  \033[1;33mUsage:\033[0m\n");
     printf("    uapp                              Launch Universal Drag & Drop GUI\n");
-    printf("    uapp <package_file>               Open GUI and auto-install package\n");
+    printf("    uapp <package_file>               Review a package in the GUI\n");
     printf("    uapp --cli <package_file>         Install package silently in terminal\n");
+    printf("    uapp --system-plan <file>         Preview native system installation\n");
+    printf("    uapp --system <file>              Install native package with sudo or doas\n");
     printf("    uapp --list                       List all installed applications\n");
     printf("    uapp --uninstall <app_id>         Uninstall app (keep user data & login)\n");
-    printf("    uapp --purge <app_id>             Uninstall completely (delete all user data)\n");
+    printf("    uapp --purge <app_id>             Remove a user Flatpak and its Flatpak data\n");
     printf("    uapp -h, --h, --help              Show this help message\n");
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--version") == 0) {
+        g_print("uapp %s\n", UAPP_VERSION);
+        return 0;
+    }
+    if (argc >= 2 && (strcmp(argv[1], "--system") == 0 || strcmp(argv[1], "--system-plan") == 0)) {
+        if (argc != 3) {
+            g_printerr("Usage: uapp %s <native-package>\n", argv[1]);
+            return 1;
+        }
+        return system_install(argv[2], strcmp(argv[1], "--system-plan") == 0);
+    }
+    if (geteuid() == 0 && !(argc == 2 && g_str_has_suffix(argv[1], "help"))) {
+        g_printerr("Open uapp as your regular user. Use uapp --system for package-manager sudo.\n");
+        return 1;
+    }
+    g_autofree char *absolute_package = NULL;
+
     if (argc >= 2) {
         const char *arg1 = argv[1];
         if (strcmp(arg1, "-h") == 0 || strcmp(arg1, "--h") == 0 ||
@@ -1948,7 +2018,7 @@ int main(int argc, char **argv) {
             char *err = NULL;
             if (perform_universal_uninstall(argv[2], purge, &err)) {
                 if (purge) {
-                    printf("\033[1;32m[SUCCESS]\033[0m Completely uninstalled '%s' and deleted all user data & cache.\n", argv[2]);
+                    printf("\033[1;32m[SUCCESS]\033[0m Uninstalled '%s' and removed its Flatpak data.\n", argv[2]);
                 } else {
                     printf("\033[1;32m[SUCCESS]\033[0m Uninstalled '%s' (user data & settings preserved).\n", argv[2]);
                 }
@@ -1967,11 +2037,12 @@ int main(int argc, char **argv) {
             char *app_id = NULL, *name = NULL, *ver = NULL, *badge = NULL, *icon = NULL, *err = NULL;
             gboolean is_upd = FALSE;
             printf("\033[1;34m==>\033[0m Installing \033[1m%s\033[0m into user space (no root required)...\n", argv[2]);
-            if (perform_universal_install(argv[2], &app_id, &name, &ver, &badge, &icon, &is_upd, &err)) {
+            absolute_package = g_canonicalize_filename(argv[2], NULL);
+            if (perform_universal_install(absolute_package, &app_id, &name, &ver, &badge, &icon, &is_upd, &err)) {
                 printf("\033[1;32m[SUCCESS]\033[0m %s %s [%s] (v%s) as desktop app!\n",
                        is_upd ? "Updated" : "Installed", name, badge ? badge : "App", ver);
-                printf("  • App ID : %s\n  • Format : %s\n  • Icon   : %s\n  • Run    : %s\n",
-                       app_id, badge ? badge : "App", icon ? icon : "default", app_id);
+                if (app_id) printf("  • App ID : %s\n  • Format : %s\n", app_id, badge ? badge : "App");
+                else puts("  Use uapp --list to see the installed Flatpak reference.");
                 g_free(app_id); g_free(name); g_free(ver); g_free(badge); g_free(icon);
                 return 0;
             } else {
