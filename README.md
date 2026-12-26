@@ -17,7 +17,6 @@
 <img src="assets/uapp-screenshot.png" width="720" alt="Universal Linux App Installer GUI Screenshot" />
 
 </div>
-
 ---
 
 ## Choose how to install a package
