@@ -532,6 +532,105 @@ static gboolean extract_deb_payload(const char *package, const char *stage, cons
     return TRUE;
 }
 
+static guint16 read_u16_elf(const unsigned char *p, gboolean le) {
+    return le ? (guint16)(p[0] | ((guint16)p[1] << 8))
+              : (guint16)(((guint16)p[0] << 8) | p[1]);
+}
+
+static guint32 read_u32_elf(const unsigned char *p, gboolean le) {
+    if (le) {
+        return (guint32)p[0] | ((guint32)p[1] << 8) |
+               ((guint32)p[2] << 16) | ((guint32)p[3] << 24);
+    }
+    return ((guint32)p[0] << 24) | ((guint32)p[1] << 16) |
+           ((guint32)p[2] << 8) | (guint32)p[3];
+}
+
+static guint64 read_u64_elf(const unsigned char *p, gboolean le) {
+    if (le) {
+        return (guint64)read_u32_elf(p, TRUE) |
+               ((guint64)read_u32_elf(p + 4, TRUE) << 32);
+    }
+    return ((guint64)read_u32_elf(p, FALSE) << 32) |
+           (guint64)read_u32_elf(p + 4, FALSE);
+}
+
+static guint64 appimage_squashfs_offset(const char *package) {
+    FILE *file = g_fopen(package, "rb");
+    if (!file) return 0;
+    unsigned char hdr[64];
+    size_t n = fread(hdr, 1, sizeof(hdr), file);
+    if (n < 52 || memcmp(hdr, ELFMAG, SELFMAG) != 0 || memcmp(hdr + 8, "AI\002", 3) != 0) {
+        fclose(file);
+        return 0;
+    }
+    if (hdr[EI_DATA] != ELFDATA2LSB && hdr[EI_DATA] != ELFDATA2MSB) {
+        fclose(file);
+        return 0;
+    }
+    gboolean le = (hdr[EI_DATA] == ELFDATA2LSB);
+    guint64 shoff = 0;
+    guint16 shentsize = 0;
+    guint16 shnum = 0;
+    if (hdr[EI_CLASS] == ELFCLASS64 && n >= 64) {
+        shoff = read_u64_elf(hdr + 40, le);
+        shentsize = read_u16_elf(hdr + 58, le);
+        shnum = read_u16_elf(hdr + 60, le);
+    } else if (hdr[EI_CLASS] == ELFCLASS32) {
+        shoff = read_u32_elf(hdr + 32, le);
+        shentsize = read_u16_elf(hdr + 46, le);
+        shnum = read_u16_elf(hdr + 48, le);
+    } else {
+        fclose(file);
+        return 0;
+    }
+    guint64 section_bytes = (guint64)shentsize * (guint64)shnum;
+    if (shoff == 0 || shoff > G_MAXUINT64 - section_bytes) {
+        fclose(file);
+        return 0;
+    }
+    guint64 offset = shoff + section_bytes;
+    unsigned char sqmagic[4] = {0};
+    if (offset > (guint64)G_MAXINT64 || fseeko(file, (off_t)offset, SEEK_SET) != 0 ||
+        fread(sqmagic, 1, sizeof(sqmagic), file) != sizeof(sqmagic) ||
+        (memcmp(sqmagic, "hsqs", 4) != 0 && memcmp(sqmagic, "sqsh", 4) != 0)) {
+        fclose(file);
+        return 0;
+    }
+    fclose(file);
+    return offset;
+}
+
+static void extract_appimage_metadata(const char *package, const char *root) {
+    guint64 offset = appimage_squashfs_offset(package);
+    if (offset == 0) return;
+    g_autofree char *unsquashfs = g_find_program_in_path("unsquashfs");
+    if (!unsquashfs) return;
+    g_autofree char *offset_str = g_strdup_printf("%" G_GUINT64_FORMAT, offset);
+    const char *args[] = {
+        unsquashfs, "-o", offset_str, "-f", "-no-xattrs", "-d", root, package,
+        "*.desktop", ".DirIcon", "*.png", "*.svg",
+        "usr/share/applications", "usr/share/icons", "usr/share/pixmaps",
+        NULL
+    };
+    run_argv(args, G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
+
+    g_autofree char *diricon = g_build_filename(root, ".DirIcon", NULL);
+    if (g_file_test(diricon, G_FILE_TEST_IS_SYMLINK) &&
+        !g_file_test(diricon, G_FILE_TEST_IS_REGULAR)) {
+        g_autofree char *target = g_file_read_link(diricon, NULL);
+        const char *rel = target;
+        while (rel && g_str_has_prefix(rel, "./")) rel += 2;
+        if (rel && *rel && rel[0] != '/' && !strstr(rel, "..")) {
+            const char *link_args[] = {
+                unsquashfs, "-o", offset_str, "-f", "-no-xattrs", "-d", root, package, rel, NULL
+            };
+            run_argv(link_args,
+                     G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
+        }
+    }
+}
+
 static gboolean stage_appimage(const char *package, const char *root, char **relative_exec,
                                char **error) {
     unsigned char header[11];
@@ -543,6 +642,7 @@ static gboolean stage_appimage(const char *package, const char *root, char **rel
         *error = g_strdup("This file is not a Type 2 AppImage.");
         return FALSE;
     }
+    extract_appimage_metadata(package, root);
     g_autofree char *dir = g_build_filename(root, "usr", "bin", NULL);
     g_autofree char *dest = g_build_filename(dir, "app.AppImage", NULL);
     if (g_mkdir_with_parents(dir, 0700) != 0 || !copy_file_simple(package, dest) ||
@@ -552,6 +652,188 @@ static gboolean stage_appimage(const char *package, const char *root, char **rel
     }
     *relative_exec = g_strdup("usr/bin/app.AppImage");
     return TRUE;
+}
+
+static char *resolve_regular_inside(const char *canonical_root, const char *path) {
+    if (!canonical_root || !path) return NULL;
+    char *resolved = realpath(path, NULL);
+    if (!resolved) return NULL;
+    if (is_inside(canonical_root, resolved) && g_file_test(resolved, G_FILE_TEST_IS_REGULAR)) {
+        return resolved;
+    }
+    free(resolved);
+    return NULL;
+}
+
+static char *strip_icon_ext(const char *name) {
+    if (!name || !*name) return NULL;
+    char *base = g_path_get_basename(name);
+    const char *exts[] = {".svg", ".png", ".xpm", ".ico", ".webp", NULL};
+    for (int i = 0; exts[i]; i++) {
+        if (g_str_has_suffix(base, exts[i])) {
+            base[strlen(base) - strlen(exts[i])] = '\0';
+            break;
+        }
+    }
+    return base;
+}
+
+static const char *detect_icon_extension(const char *path) {
+    if (!path) return ".png";
+    if (g_str_has_suffix(path, ".svg")) return ".svg";
+    if (g_str_has_suffix(path, ".png")) return ".png";
+    if (g_str_has_suffix(path, ".xpm")) return ".xpm";
+    if (g_str_has_suffix(path, ".ico")) return ".ico";
+    if (g_str_has_suffix(path, ".webp")) return ".webp";
+    FILE *f = g_fopen(path, "rb");
+    if (!f) return ".png";
+    unsigned char buf[256] = {0};
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (n >= 8 && memcmp(buf, "\x89PNG\r\n\x1a\n", 8) == 0) return ".png";
+    buf[n] = '\0';
+    if (strstr((const char *)buf, "<svg") || strstr((const char *)buf, "<?xml")) return ".svg";
+    return ".png";
+}
+
+static char *find_icon_by_name_in_dir(const char *canonical_root, const char *dir, const char *stem) {
+    if (!dir || !stem || !*stem) return NULL;
+    const char *exts[] = {".svg", ".png", ".xpm", "", NULL};
+    for (int i = 0; exts[i]; i++) {
+        g_autofree char *fname = g_strconcat(stem, exts[i], NULL);
+        g_autofree char *cand = g_build_filename(dir, fname, NULL);
+        char *resolved = resolve_regular_inside(canonical_root, cand);
+        if (resolved) return resolved;
+    }
+    return NULL;
+}
+
+static char *find_package_icon(const char *root_stage, const char *canonical_root,
+                               const char *desktop_icon, const char *app_id) {
+    static const char *icon_dirs[] = {
+        "usr/share/icons/hicolor/scalable/apps",
+        "usr/share/icons/hicolor/512x512/apps",
+        "usr/share/icons/hicolor/256x256/apps",
+        "usr/share/icons/hicolor/128x128/apps",
+        "usr/share/icons/hicolor/96x96/apps",
+        "usr/share/icons/hicolor/64x64/apps",
+        "usr/share/icons/hicolor/48x48/apps",
+        "usr/share/pixmaps",
+        "",
+        NULL
+    };
+    g_autofree char *icon_stem = strip_icon_ext(desktop_icon);
+
+    if (desktop_icon && *desktop_icon) {
+        if (strchr(desktop_icon, '/')) {
+            const char *rel = desktop_icon;
+            while (*rel == '/') rel++;
+            g_autofree char *direct = g_build_filename(root_stage, rel, NULL);
+            char *resolved = resolve_regular_inside(canonical_root, direct);
+            if (resolved) return resolved;
+        }
+        if (icon_stem && *icon_stem) {
+            for (int i = 0; icon_dirs[i]; i++) {
+                g_autofree char *idir = *icon_dirs[i]
+                    ? g_build_filename(root_stage, icon_dirs[i], NULL)
+                    : g_strdup(root_stage);
+                if (g_file_test(idir, G_FILE_TEST_IS_DIR)) {
+                    char *found = find_icon_by_name_in_dir(canonical_root, idir, icon_stem);
+                    if (found) return found;
+                }
+            }
+        }
+    }
+
+    g_autofree char *diricon = g_build_filename(root_stage, ".DirIcon", NULL);
+    char *resolved_diricon = resolve_regular_inside(canonical_root, diricon);
+    if (resolved_diricon) return resolved_diricon;
+
+    for (int i = 0; icon_dirs[i] && *icon_dirs[i]; i++) {
+        g_autofree char *idir = g_build_filename(root_stage, icon_dirs[i], NULL);
+        if (g_file_test(idir, G_FILE_TEST_IS_DIR)) {
+            GPtrArray *imgs = g_ptr_array_new_with_free_func(g_free);
+            find_files_recursive(canonical_root, idir, ".svg", imgs);
+            find_files_recursive(canonical_root, idir, ".png", imgs);
+            if (imgs->len > 0) {
+                char *found = g_strdup((const char *)g_ptr_array_index(imgs, 0));
+                g_ptr_array_free(imgs, TRUE);
+                return found;
+            }
+            g_ptr_array_free(imgs, TRUE);
+        }
+    }
+
+    GPtrArray *all_imgs = g_ptr_array_new_with_free_func(g_free);
+    find_files_recursive(canonical_root, root_stage, ".png", all_imgs);
+    find_files_recursive(canonical_root, root_stage, ".svg", all_imgs);
+    char *found = NULL;
+    for (guint i = 0; i < all_imgs->len; i++) {
+        const char *p = (const char *)g_ptr_array_index(all_imgs, i);
+        g_autofree char *bn = g_path_get_basename(p);
+        if ((icon_stem && *icon_stem && strstr(bn, icon_stem)) ||
+            (app_id && *app_id && strstr(bn, app_id)) ||
+            strstr(bn, "icon") || strstr(bn, "logo")) {
+            found = g_strdup(p);
+            break;
+        }
+    }
+    if (!found && all_imgs->len > 0) {
+        found = g_strdup((const char *)g_ptr_array_index(all_imgs, 0));
+    }
+    g_ptr_array_free(all_imgs, TRUE);
+    return found;
+}
+
+static char *find_flatpak_icon(const char *flatpak_ref) {
+    if (!flatpak_ref || !*flatpak_ref) return NULL;
+    const char *ref = g_str_has_prefix(flatpak_ref, "app/") ? flatpak_ref + 4 : flatpak_ref;
+    const char *slash = strchr(ref, '/');
+    g_autofree char *fp_id = slash ? g_strndup(ref, (gsize)(slash - ref)) : g_strdup(ref);
+    if (!fp_id || !*fp_id) return NULL;
+
+    g_autofree char *user_exports =
+        g_build_filename(g_get_user_data_dir(), "flatpak", "exports", "share", NULL);
+    const char *export_bases[] = {user_exports, "/var/lib/flatpak/exports/share", NULL};
+
+    g_autofree char *desktop_icon = NULL;
+    for (int b = 0; export_bases[b] && !desktop_icon; b++) {
+        g_autofree char *dt_name = g_strconcat(fp_id, ".desktop", NULL);
+        g_autofree char *dt_path = g_build_filename(export_bases[b], "applications", dt_name, NULL);
+        g_autoptr(GKeyFile) kf = g_key_file_new();
+        if (g_key_file_load_from_file(kf, dt_path, G_KEY_FILE_NONE, NULL)) {
+            desktop_icon = g_key_file_get_string(kf, "Desktop Entry", "Icon", NULL);
+            if (desktop_icon) g_strstrip(desktop_icon);
+        }
+    }
+
+    if (desktop_icon && *desktop_icon && g_path_is_absolute(desktop_icon) &&
+        g_file_test(desktop_icon, G_FILE_TEST_IS_REGULAR)) {
+        return g_strdup(desktop_icon);
+    }
+
+    const char *icon_name = (desktop_icon && *desktop_icon) ? desktop_icon : fp_id;
+    g_autofree char *stem = strip_icon_ext(icon_name);
+    static const char *sizes[] = {
+        "scalable", "512x512", "256x256", "128x128", "96x96", "64x64", "48x48", "32x32", NULL
+    };
+    static const char *exts[] = {".svg", ".png", NULL};
+
+    if (stem && *stem) {
+        for (int b = 0; export_bases[b]; b++) {
+            for (int s = 0; sizes[s]; s++) {
+                for (int e = 0; exts[e]; e++) {
+                    g_autofree char *fname = g_strconcat(stem, exts[e], NULL);
+                    g_autofree char *cand = g_build_filename(
+                        export_bases[b], "icons", "hicolor", sizes[s], "apps", fname, NULL);
+                    if (g_file_test(cand, G_FILE_TEST_IS_REGULAR)) {
+                        return g_strdup(cand);
+                    }
+                }
+            }
+        }
+    }
+    return g_strdup(icon_name);
 }
 
 // ----------------------------------------------------------------------------
@@ -791,6 +1073,7 @@ static gboolean perform_universal_install(
     char *desktop_mime = NULL;
     char *desktop_wmclass = NULL;
     char *desktop_exec_raw = NULL;
+    char *desktop_icon = NULL;
 
     if (desktop_files->len > 0) {
         const char *chosen_dt = (const char *)g_ptr_array_index(desktop_files, 0);
@@ -809,6 +1092,8 @@ static gboolean perform_universal_install(
             desktop_mime = g_key_file_get_string(kf, "Desktop Entry", "MimeType", NULL);
             desktop_wmclass = g_key_file_get_string(kf, "Desktop Entry", "StartupWMClass", NULL);
             desktop_exec_raw = g_key_file_get_string(kf, "Desktop Entry", "Exec", NULL);
+            desktop_icon = g_key_file_get_string(kf, "Desktop Entry", "Icon", NULL);
+            if (desktop_icon) g_strstrip(desktop_icon);
             if (!pkg_version) {
                 pkg_version = g_key_file_get_string(kf, "Desktop Entry", "X-AppImage-Version", NULL);
             }
@@ -844,58 +1129,15 @@ static gboolean perform_universal_install(
     }
 
     // Locate best application icon inside extracted payload
-    char *found_icon_src = NULL;
-    const char *icon_candidates[] = {
-        "usr/share/pixmaps",
-        "usr/share/icons/hicolor/512x512/apps",
-        "usr/share/icons/hicolor/256x256/apps",
-        "usr/share/icons/hicolor/128x128/apps",
-        "usr/share/icons/hicolor/scalable/apps",
-        NULL
-    };
-    for (int i = 0; icon_candidates[i] && !found_icon_src; i++) {
-        char *idir = g_build_filename(root_stage, icon_candidates[i], NULL);
-        if (g_file_test(idir, G_FILE_TEST_IS_DIR)) {
-            GPtrArray *imgs = g_ptr_array_new_with_free_func(g_free);
-            find_files_recursive(canonical_root, idir, ".png", imgs);
-            find_files_recursive(canonical_root, idir, ".svg", imgs);
-            if (imgs->len > 0) {
-                found_icon_src = g_strdup((const char *)g_ptr_array_index(imgs, 0));
-            }
-            g_ptr_array_free(imgs, TRUE);
-        }
-        g_free(idir);
-    }
-    if (!found_icon_src) {
-        GPtrArray *all_imgs = g_ptr_array_new_with_free_func(g_free);
-        find_files_recursive(canonical_root, root_stage, ".png", all_imgs);
-        find_files_recursive(canonical_root, root_stage, ".svg", all_imgs);
-        for (guint i = 0; i < all_imgs->len; i++) {
-            const char *p = (const char *)g_ptr_array_index(all_imgs, i);
-            char *bn = g_path_get_basename(p);
-            if (strstr(bn, app_id) || strstr(bn, "icon") || strstr(bn, "logo")) {
-                found_icon_src = g_strdup(p);
-                g_free(bn);
-                break;
-            }
-            g_free(bn);
-        }
-        if (!found_icon_src && all_imgs->len > 0) {
-            found_icon_src = g_strdup((const char *)g_ptr_array_index(all_imgs, 0));
-        }
-        g_ptr_array_free(all_imgs, TRUE);
-    }
-
-    const char *icon_ext = ".png";
-    if (found_icon_src && g_str_has_suffix(found_icon_src, ".svg")) {
-        icon_ext = ".svg";
-    }
-    char *staged_icon_path = g_build_filename(stage_dir, g_strdup_printf("icon%s", icon_ext), NULL);
+    char *found_icon_src = find_package_icon(root_stage, canonical_root, desktop_icon, app_id);
+    const char *icon_ext = detect_icon_extension(found_icon_src);
+    g_autofree char *icon_filename = g_strdup_printf("icon%s", icon_ext);
+    g_autofree char *staged_icon_path = g_build_filename(stage_dir, icon_filename, NULL);
+    gboolean has_icon = FALSE;
     if (found_icon_src) {
-        copy_file_simple(found_icon_src, staged_icon_path);
+        has_icon = copy_file_simple(found_icon_src, staged_icon_path);
         g_free(found_icon_src);
     }
-    g_free(staged_icon_path);
 
     // Resolve executables within the staged payload, including internal symlinks.
     gchar *rel_exec_target = g_strdup(explicit_exec_rel);
@@ -937,7 +1179,7 @@ static gboolean perform_universal_install(
     g_autofree char *resolved = candidate ? realpath(candidate, NULL) : NULL;
     char *app_dir = g_build_filename(uapps_base, app_id, NULL);
     char *launcher_path = g_build_filename(app_dir, "launcher.sh", NULL);
-    char *final_icon_in_app = g_build_filename(app_dir, g_strdup_printf("icon%s", icon_ext), NULL);
+    char *final_icon_in_app = g_build_filename(app_dir, icon_filename, NULL);
     char *apps_dir = get_applications_dir();
     char *desktop_filename = g_strdup_printf("astro-uapp-%s.desktop", app_id);
     char *desktop_dest = g_build_filename(apps_dir, desktop_filename, NULL);
@@ -971,7 +1213,6 @@ static gboolean perform_universal_install(
             "export XDG_DATA_DIRS=\"$APP_ROOT/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}\"\n"
             "exec %s \"$@\"\n", quoted_root, app_id, app_id, quoted_target);
         g_autofree char *desktop_exec = desktop_exec_value(launcher_path);
-        g_autofree char *staged_icon = g_build_filename(stage_dir, g_strdup_printf("icon%s", icon_ext), NULL);
         if (!g_file_set_contents(staged_launcher, launcher_content, -1, NULL) ||
             g_chmod(staged_launcher, 0755) != 0) {
             *out_error = g_strdup("Could not create the application launcher.");
@@ -982,7 +1223,7 @@ static gboolean perform_universal_install(
         g_key_file_set_string(dt, "Desktop Entry", "Name", display_name);
         g_key_file_set_string(dt, "Desktop Entry", "Comment", desktop_comment);
         g_key_file_set_string(dt, "Desktop Entry", "Exec", desktop_exec);
-        g_key_file_set_string(dt, "Desktop Entry", "Icon", g_file_test(staged_icon, G_FILE_TEST_IS_REGULAR)
+        g_key_file_set_string(dt, "Desktop Entry", "Icon", has_icon
                               ? final_icon_in_app : "application-x-executable");
         g_key_file_set_string(dt, "Desktop Entry", "Categories", desktop_categories);
         g_key_file_set_boolean(dt, "Desktop Entry", "Terminal", FALSE);
@@ -997,7 +1238,7 @@ static gboolean perform_universal_install(
         g_key_file_set_string(mkf, "App", "Version", pkg_version);
         g_key_file_set_string(mkf, "App", "Format", badge);
         g_key_file_set_string(mkf, "App", "Summary", desktop_comment);
-        g_key_file_set_string(mkf, "App", "IconPath", final_icon_in_app);
+        g_key_file_set_string(mkf, "App", "IconPath", has_icon ? final_icon_in_app : "");
         g_key_file_set_string(mkf, "App", "ExecPath", launcher_path);
         g_key_file_set_string(mkf, "App", "DesktopFile", desktop_dest);
         g_key_file_set_string(mkf, "App", "InstallDate", date_str);
@@ -1018,7 +1259,7 @@ finish:
         *out_app_id = g_strdup(app_id);
         *out_name = g_strdup(display_name);
         *out_version = g_strdup(pkg_version);
-        *out_icon_path = g_strdup(final_icon_in_app);
+        *out_icon_path = has_icon ? g_strdup(final_icon_in_app) : NULL;
     }
 
     g_free(date_str);
@@ -1036,6 +1277,7 @@ finish:
     g_free(desktop_mime);
     g_free(desktop_wmclass);
     g_free(desktop_exec_raw);
+    g_free(desktop_icon);
     g_free(uapps_base);
     g_free(app_dir);
     g_free(stage_dir);
@@ -1181,6 +1423,7 @@ static void list_user_flatpaks(GPtrArray *list) {
         item->name = g_strdup(count > 1 && *parts[1] ? parts[1] : parts[0]);
         item->version = g_strdup(count > 2 && *parts[2] ? parts[2] : "—");
         item->format_badge = g_strdup("Flatpak");
+        item->icon_path = find_flatpak_icon(parts[0]);
         g_ptr_array_add(list, item);
     }
 }
@@ -1413,9 +1656,16 @@ static void refresh_installed_list(AppUI *ui) {
         g_free(sz);
 
         GtkWidget *icon_img = NULL;
-        if (app->icon_path && g_file_test(app->icon_path, G_FILE_TEST_IS_REGULAR)) {
+        if (app->icon_path && *app->icon_path && g_file_test(app->icon_path, G_FILE_TEST_IS_REGULAR)) {
             icon_img = gtk_image_new_from_file(app->icon_path);
-        } else {
+        } else if (app->icon_path && *app->icon_path && !strchr(app->icon_path, '/')) {
+            GdkDisplay *display = gdk_display_get_default();
+            GtkIconTheme *theme = display ? gtk_icon_theme_get_for_display(display) : NULL;
+            if (theme && gtk_icon_theme_has_icon(theme, app->icon_path)) {
+                icon_img = gtk_image_new_from_icon_name(app->icon_path);
+            }
+        }
+        if (!icon_img) {
             icon_img = gtk_image_new_from_icon_name("application-x-executable");
         }
         gtk_image_set_pixel_size(GTK_IMAGE(icon_img), 44);

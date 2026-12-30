@@ -31,7 +31,7 @@ Homepage: https://github.com/cyberhavik/universal-linux-app-installer
 Section: utils
 Priority: optional
 Depends: libc6 (>= 2.34), libgtk-4-1 (>= 4.8), libadwaita-1-0 (>= 1.2), libarchive-tools
-Suggests: flatpak, desktop-file-utils, sudo
+Suggests: flatpak, desktop-file-utils, sudo, squashfs-tools
 Description: Graphical and native Linux package installer
  Review compatible Linux packages and install them for your account, or use
  the host package manager for a system installation.
@@ -54,6 +54,7 @@ depend = gtk4
 depend = libadwaita
 depend = libarchive
 optdepend = flatpak: install Flatpak bundles
+optdepend = squashfs-tools: extract AppImage desktop entries and icons
 optdepend = sudo: authorize system package installs
 META
 install -Dm644 LICENSE "$root/usr/share/licenses/universal-app-installer/LICENSE"

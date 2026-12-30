@@ -1,5 +1,5 @@
 Name:           universal-app-installer
-Version:        %{?uapp_version}%{!?uapp_version:1.1.0}
+Version:        %{?uapp_version}%{!?uapp_version:1.2.0}
 Release:        1
 Summary:        Universal Linux Drag & Drop App Installer & Uninstaller (.deb, .rpm, .AppImage, .pkg.tar.zst, .flatpak)
 License:        MIT
@@ -7,7 +7,7 @@ URL:            https://github.com/cyberhavik/universal-linux-app-installer
 BuildArch:      x86_64
 %global debug_package %{nil}
 Requires:       bsdtar
-Suggests:       flatpak
+Suggests:       flatpak, squashfs-tools
 
 %description
 Universal Linux App Installer is a GTK desktop utility for reviewing and
@@ -44,6 +44,9 @@ update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
 
 %changelog
+* Thu Dec 31 2026 Saurav Kumar <0501saurav@gmail.com> - 1.2.0-1
+- Extract Type 2 AppImage desktop entries and icons, honor .desktop Icon= entries, and display exported Flatpak icons.
+
 * Wed Dec 23 2026 Universal Linux App Installer contributors <172996345+cyberhavik@users.noreply.github.com> - 1.1.0-1
 - Add native system installs, safer user installs, rollback, and wider Linux support.
 

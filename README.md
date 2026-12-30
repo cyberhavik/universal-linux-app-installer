@@ -64,21 +64,21 @@ Native package installation was tested on Debian (APT), Fedora (DNF with sudo), 
 ### Format and compatibility notes
 
 - **DEB, RPM, Arch packages, APK, tarballs, ZIP** — User-local extraction requires `bsdtar` from libarchive. It requires an application compatible with your host’s CPU, runtime libraries, and ABI. Dependency installation and package scripts are handled only in system mode. Some archives and packages require the native package manager.
-- **Type 2 AppImage** — uapp stages the file and adds a launcher with a generic app icon. It leaves the original file unchanged and runs the AppImage when you open it. AppImages have their own runtime and FUSE requirements.
+- **Type 2 AppImage** — uapp stages the file, extracts its `.desktop` metadata and app icon from the embedded SquashFS when `unsquashfs` is available (falling back to a generic app icon otherwise), and leaves the original AppImage unchanged when launching. AppImages have their own runtime and FUSE requirements.
 - **Flatpak bundles** — Install into the user Flatpak installation. uapp lists user-installed Flatpak apps and offers to keep or remove their Flatpak-managed data. Install Flatpak first.
 
 A recognized package format is only one part of compatibility. For example, extracting a package built for musl does not make its executable compatible with a glibc system.
 
 ## Install uapp itself
 
-Download the matching **x86-64** package from [v1.1.0 Releases](https://github.com/cyberhavik/universal-linux-app-installer/releases/tag/v1.1.0). Run the corresponding command in the download folder, then open **Universal Linux App Installer** or type `uapp`.
+Download the matching **x86-64** package from [v1.2.0 Releases](https://github.com/cyberhavik/universal-linux-app-installer/releases/tag/v1.2.0). Run the corresponding command in the download folder, then open **Universal Linux App Installer** or type `uapp`.
 
 | Distribution | Installation command |
 | --- | --- |
-| Debian 12+ and compatible Ubuntu releases | `sudo apt install ./universal-app-installer_1.1.0_amd64.deb` |
-| Fedora | `sudo dnf install ./universal-app-installer-1.1.0-1.x86_64.rpm` |
-| openSUSE Tumbleweed | `sudo zypper install ./universal-app-installer-1.1.0-1.x86_64.rpm` |
-| Arch Linux | `sudo pacman -U ./universal-app-installer-1.1.0-1-x86_64.pkg.tar.zst` |
+| Debian 12+ and compatible Ubuntu releases | `sudo apt install ./universal-app-installer_1.2.0_amd64.deb` |
+| Fedora | `sudo dnf install ./universal-app-installer-1.2.0-1.x86_64.rpm` |
+| openSUSE Tumbleweed | `sudo zypper install ./universal-app-installer-1.2.0-1.x86_64.rpm` |
+| Arch Linux | `sudo pacman -U ./universal-app-installer-1.2.0-1-x86_64.pkg.tar.zst` |
 
 For a portable launch on compatible glibc desktops, make the AppImage executable and run it. It uses host GTK 4.8+, Libadwaita 1.2+, and libarchive tools for archive installs. Add `--appimage-extract-and-run` if FUSE is unavailable.
 
