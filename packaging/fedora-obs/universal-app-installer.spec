@@ -44,7 +44,6 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/com.astro.UniversalAp
 %{_bindir}/universal-app-installer
 %{_datadir}/applications/com.astro.UniversalAppInstaller.desktop
 %{_datadir}/icons/hicolor/scalable/apps/com.astro.UniversalAppInstaller.svg
-%{_datadir}/metainfo/com.astro.UniversalAppInstaller.metainfo.xml
 
 %changelog
 * Thu Dec 31 2026 Saurav Kumar <saurav@idevsec.com> - 1.2.0-1
