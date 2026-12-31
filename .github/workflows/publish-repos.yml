@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install build and APT repo tools
         run: |
@@ -76,7 +76,7 @@ jobs:
           )
 
       - name: Upload APT repo artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: repo-apt
           path: site
@@ -85,7 +85,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build signed Arch Pacman repository in archlinux container
         env:
@@ -141,7 +141,7 @@ jobs:
             '
 
       - name: Upload Arch repo artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: repo-arch
           path: arch-out
@@ -150,7 +150,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build signed Alpine APK repository in alpine container
         env:
@@ -195,7 +195,7 @@ jobs:
             '
 
       - name: Upload Alpine repo artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: repo-alpine
           path: alpine-out
@@ -204,7 +204,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install APT repo tools
         run: |
@@ -260,7 +260,7 @@ jobs:
           )
 
       - name: Upload Termux repo artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: repo-termux
           path: termux-out
@@ -269,7 +269,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Flatpak builder tools
         run: |
@@ -308,7 +308,7 @@ jobs:
           EOF
 
       - name: Upload Flatpak repo artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: repo-flatpak
           path: flatpak-out
@@ -321,31 +321,31 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Download APT repo
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: repo-apt
           path: site
 
       - name: Download Arch repo
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: repo-arch
           path: site
 
       - name: Download Alpine repo
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: repo-alpine
           path: site
 
       - name: Download Termux repo
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: repo-termux
           path: site
 
       - name: Download Flatpak repo
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: repo-flatpak
           path: site

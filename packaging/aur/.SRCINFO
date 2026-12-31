@@ -1,6 +1,6 @@
 pkgbase = universal-app-installer
 	pkgdesc = Graphical and native Linux package installer (.deb, .rpm, .AppImage, .pkg.tar.zst, .flatpak)
-	pkgver = 1.2.0
+	pkgver = 1.2.1
 	pkgrel = 1
 	url = https://github.com/cyberhavik/universal-linux-app-installer
 	arch = x86_64
@@ -16,7 +16,7 @@ pkgbase = universal-app-installer
 	optdepends = flatpak: install Flatpak bundles
 	optdepends = squashfs-tools: extract AppImage desktop entries and icons
 	optdepends = sudo: authorize system package installs
-	source = universal-app-installer-1.2.0.tar.gz::https://github.com/cyberhavik/universal-linux-app-installer/archive/refs/tags/v1.2.0.tar.gz
-	sha256sums = aa0a7b492b10b5d6f83201d658b874b3ce6a4b06515eaca2dc7635a5e440726b
+	source = universal-app-installer-1.2.1.tar.gz::https://github.com/cyberhavik/universal-linux-app-installer/archive/refs/tags/v1.2.1.tar.gz
+	sha256sums = 1a55307cb8c1686284128c1499723a733ca818e9f8f75ea6dc1d89218c3ce366
 
 pkgname = universal-app-installer

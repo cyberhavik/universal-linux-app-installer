@@ -1,3 +1,9 @@
+universal-app-installer (1.2.1-1) unstable; urgency=medium
+
+  * Release 1.2.1 with AppStream metainfo, Termux support, and Provides: uapp.
+
+ -- Saurav Kumar <saurav@idevsec.com>  Thu, 31 Dec 2026 02:00:00 +0000
+
 universal-app-installer (1.2.0-1) unstable; urgency=medium
 
   * Release 1.2.0 with Type 2 AppImage desktop/icon extraction and Flatpak icons.

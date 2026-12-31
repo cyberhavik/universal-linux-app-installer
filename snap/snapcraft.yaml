@@ -1,6 +1,6 @@
 name: universal-app-installer
 base: core24
-version: '1.2.0'
+version: '1.2.1'
 summary: Graphical and native Linux package installer (uapp)
 description: |
   Universal Linux App Installer (uapp) is a native GTK4/Libadwaita desktop

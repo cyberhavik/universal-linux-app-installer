@@ -1,6 +1,6 @@
 # Maintainer: Saurav Kumar <saurav@idevsec.com>
 pkgname=universal-app-installer
-pkgver=1.2.0
+pkgver=1.2.1
 pkgrel=1
 pkgdesc="Graphical and native Linux package installer (.deb, .rpm, .AppImage, .pkg.tar.zst, .flatpak)"
 arch=('x86_64' 'aarch64')
@@ -15,7 +15,7 @@ optdepends=(
 )
 makedepends=('gcc' 'make' 'pkgconf')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('aa0a7b492b10b5d6f83201d658b874b3ce6a4b06515eaca2dc7635a5e440726b')
+sha256sums=('1a55307cb8c1686284128c1499723a733ca818e9f8f75ea6dc1d89218c3ce366')
 
 build() {
   cd "universal-linux-app-installer-$pkgver"

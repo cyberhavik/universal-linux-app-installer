@@ -1,8 +1,8 @@
 class UniversalAppInstaller < Formula
   desc "Graphical and native Linux package installer (uapp)"
   homepage "https://github.com/cyberhavik/universal-linux-app-installer"
-  url "https://github.com/cyberhavik/universal-linux-app-installer/archive/refs/tags/v1.2.0.tar.gz"
-  sha256 "aa0a7b492b10b5d6f83201d658b874b3ce6a4b06515eaca2dc7635a5e440726b"
+  url "https://github.com/cyberhavik/universal-linux-app-installer/archive/refs/tags/v1.2.1.tar.gz"
+  sha256 "1a55307cb8c1686284128c1499723a733ca818e9f8f75ea6dc1d89218c3ce366"
   license "MIT"
 
   depends_on "pkgconf" => :build

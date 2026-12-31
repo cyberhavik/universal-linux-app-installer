@@ -1,5 +1,5 @@
 Name:           universal-app-installer
-Version:        1.2.0
+Version:        1.2.1
 Release:        1%{?dist}
 Summary:        Graphical and native Linux package installer (.deb, .rpm, .AppImage, .pkg.tar.zst, .flatpak)
 License:        MIT
@@ -45,7 +45,11 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/com.astro.UniversalAp
 %{_bindir}/universal-app-installer
 %{_datadir}/applications/com.astro.UniversalAppInstaller.desktop
 %{_datadir}/icons/hicolor/scalable/apps/com.astro.UniversalAppInstaller.svg
+%{_datadir}/metainfo/com.astro.UniversalAppInstaller.metainfo.xml
 
 %changelog
+* Thu Dec 31 2026 Saurav Kumar <saurav@idevsec.com> - 1.2.1-1
+- Include AppStream metainfo, Termux support, and Provides: uapp.
+
 * Thu Dec 31 2026 Saurav Kumar <saurav@idevsec.com> - 1.2.0-1
 - Source-build spec for Fedora Copr, official Fedora, and openSUSE Build Service (OBS).
