@@ -88,7 +88,7 @@ sudo apt update
 sudo apt install universal-app-installer
 ```
 
-### Fedora (OBS DNF repository — Fedora 41–45, `x86_64` & `aarch64`)
+### Fedora (OBS DNF repository — Fedora 38–45, `x86_64` & `aarch64`)
 
 ```bash
 sudo curl -fsSL "https://download.opensuse.org/repositories/home:/cyberhavik/Fedora_$(rpm -E %fedora)/home:cyberhavik.repo" -o /etc/yum.repos.d/home:cyberhavik.repo

@@ -18,7 +18,7 @@ echo "deb [arch=amd64 signed-by=/usr/share/keyrings/uapp.gpg] https://cyberhavik
 sudo apt update && sudo apt install universal-app-installer
 ```
 
-### Fedora (OBS DNF Repo — Fedora 41–45)
+### Fedora (OBS DNF Repo — Fedora 38–45)
 
 ```bash
 sudo curl -fsSL "https://download.opensuse.org/repositories/home:/cyberhavik/Fedora_$(rpm -E %fedora)/home:cyberhavik.repo" -o /etc/yum.repos.d/home:cyberhavik.repo
