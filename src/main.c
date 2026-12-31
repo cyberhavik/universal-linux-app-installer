@@ -312,8 +312,23 @@ static gboolean run_argv(const char *const *argv, GSubprocessFlags flags, char *
 
 #include "uapp-system.inc"
 
+static char *system_shell_path(void) {
+    if (g_file_test("/bin/sh", G_FILE_TEST_IS_EXECUTABLE)) {
+        return g_strdup("/bin/sh");
+    }
+    const char *prefix = g_getenv("PREFIX");
+    if (prefix && *prefix) {
+        g_autofree char *termux_sh = g_build_filename(prefix, "bin", "sh", NULL);
+        if (g_file_test(termux_sh, G_FILE_TEST_IS_EXECUTABLE)) {
+            return g_steal_pointer(&termux_sh);
+        }
+    }
+    return g_strdup("/bin/sh");
+}
+
 static int system_install(const char *path, gboolean preview) {
-    const char *args[] = {"/bin/sh", "-c", uapp_system_script, "uapp-system",
+    g_autofree char *sh = system_shell_path();
+    const char *args[] = {sh, "-c", uapp_system_script, "uapp-system",
                           preview ? "--plan" : "--", path, NULL};
     g_autoptr(GError) error = NULL;
     g_autoptr(GSubprocess) process =
@@ -326,7 +341,8 @@ static int system_install(const char *path, gboolean preview) {
 }
 
 static gboolean can_install_system_package(const char *path) {
-    const char *args[] = {"/bin/sh", "-c", uapp_system_script, "uapp-system",
+    g_autofree char *sh = system_shell_path();
+    const char *args[] = {sh, "-c", uapp_system_script, "uapp-system",
                           "--supports", path, NULL};
     return run_argv(args, G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
 }

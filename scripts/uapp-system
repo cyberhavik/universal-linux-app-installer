@@ -11,6 +11,12 @@ usage() {
 
 system_tool() {
     case "$1" in *[!A-Za-z0-9_-]*|'') return 1 ;; esac
+    if [ -n "${TERMUX_VERSION:-}" ] && [ -n "${PREFIX:-}" ]; then
+        if [ -f "$PREFIX/bin/$1" ] && [ -x "$PREFIX/bin/$1" ]; then
+            printf '%s\n' "$PREFIX/bin/$1"
+            return 0
+        fi
+    fi
     for directory in /usr/bin /usr/sbin /bin /sbin /run/wrappers/bin /run/current-system/sw/bin; do
         if [ -f "$directory/$1" ] && [ -x "$directory/$1" ]; then
             printf '%s\n' "$directory/$1"
@@ -38,7 +44,13 @@ fi
 
 extension=$(printf '%s\n' "${package##*/}" | LC_ALL=C tr 'A-Z' 'a-z')
 case "$extension" in
-    *.deb) set -- apt-get ;;
+    *.deb)
+        if [ -n "${TERMUX_VERSION:-}" ]; then
+            set -- pkg apt-get
+        else
+            set -- apt-get
+        fi
+        ;;
     *.rpm) set -- dnf dnf5 zypper yum ;;
     *.pkg.tar.zst|*.pkg.tar.xz|*.pkg.tar.gz|*.pkg.tar) set -- pacman ;;
     *.apk) set -- apk ;;
@@ -66,7 +78,9 @@ fi
 [ "$mode" != supports ] || exit 0
 
 escalator=
-if [ "$(id -u)" -ne 0 ]; then
+if [ -n "${TERMUX_VERSION:-}" ]; then
+    set -- "$manager" "$operation" "$package"
+elif [ "$(id -u)" -ne 0 ]; then
     if escalator=$(system_tool sudo); then
         set -- "$escalator" -- "$manager" "$operation" "$package"
     elif escalator=$(system_tool doas); then
