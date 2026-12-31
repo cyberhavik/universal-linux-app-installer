@@ -1,7 +1,7 @@
 Name:           universal-app-installer
 Version:        1.2.1
 Release:        1%{?dist}
-Summary:        Graphical and native Linux package installer (.deb, .rpm, .AppImage, .pkg.tar.zst, .flatpak)
+Summary:        Graphical and native Linux package installer
 License:        MIT
 URL:            https://github.com/cyberhavik/universal-linux-app-installer
 Source0:        %{url}/archive/refs/tags/v%{version}/%{name}-%{version}.tar.gz
@@ -11,7 +11,8 @@ BuildRequires:  make
 BuildRequires:  pkgconfig(gtk4) >= 4.8
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.2
 BuildRequires:  desktop-file-utils
-Provides:       uapp
+BuildRequires:  appstream
+Provides:       uapp = %{version}-%{release}
 
 %if 0%{?suse_version}
 Requires:       bsdtar
@@ -36,10 +37,14 @@ account, or delegating native packages to the host package manager.
 
 %install
 %make_install PREFIX=%{_prefix}
+
+%check
 desktop-file-validate %{buildroot}%{_datadir}/applications/com.astro.UniversalAppInstaller.desktop
+appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/com.astro.UniversalAppInstaller.metainfo.xml
 
 %files
 %license LICENSE
+%doc README.md
 %{_bindir}/uapp
 %{_bindir}/uapp-system
 %{_bindir}/universal-app-installer
