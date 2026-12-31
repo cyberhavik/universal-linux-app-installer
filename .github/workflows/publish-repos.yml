@@ -1,4 +1,4 @@
-name: Publish APT Repo to GitHub Pages
+name: Publish APT, Arch & Alpine Repos to GitHub Pages
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages-apt
+  group: pages-repos
   cancel-in-progress: false
 
 jobs:
@@ -30,8 +30,7 @@ jobs:
             libarchive-tools desktop-file-utils dpkg-dev apt-utils gnupg zstd
 
       - name: Build release .deb
-        run: |
-          ./packaging/build-release.sh "$PWD/dist" glibc
+        run: ./packaging/build-release.sh "$PWD/dist" glibc
 
       - name: Generate GPG-signed APT repository
         env:
@@ -39,7 +38,7 @@ jobs:
           APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
         run: |
           if [ -z "$APT_GPG_PRIVATE_KEY" ]; then
-            echo "ERROR: Set APT_GPG_PRIVATE_KEY (and optional APT_GPG_PASSPHRASE) in GitHub Actions secrets." >&2
+            echo "ERROR: Set APT_GPG_PRIVATE_KEY in GitHub Actions secrets." >&2
             exit 1
           fi
 
@@ -75,15 +74,180 @@ jobs:
             fi
           )
 
+      - name: Upload APT repo artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: repo-apt
+          path: site
+
+  build-arch-repo:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build signed Arch Pacman repository in archlinux container
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          if [ -z "$APT_GPG_PRIVATE_KEY" ]; then
+            echo "ERROR: Set APT_GPG_PRIVATE_KEY in GitHub Actions secrets." >&2
+            exit 1
+          fi
+          mkdir -p arch-out
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/arch-out:/out" \
+            -e APT_GPG_PRIVATE_KEY \
+            -e APT_GPG_PASSPHRASE \
+            archlinux:latest bash -euo pipefail -c '
+              pacman -Syu --noconfirm base-devel gtk4 libadwaita libarchive gnupg
+              useradd -m builder
+              cp -a /src /home/builder/src
+              chown -R builder:builder /home/builder/src
+
+              su - builder -c "
+                cd /home/builder/src
+                make PREFIX=/usr
+                mkdir -p pkgbuild
+                cp packaging/aur/PKGBUILD pkgbuild/PKGBUILD
+              "
+
+              # Build using packaging/aur/PKGBUILD inside builder home
+              su - builder -c "
+                cd /home/builder/src/pkgbuild
+                makepkg --noconfirm
+              "
+
+              mkdir -p /out/arch/x86_64
+              cp /home/builder/src/pkgbuild/*.pkg.tar.zst /out/arch/x86_64/
+
+              printf "%s" "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+              KEY_FPR=$(gpg --list-secret-keys --with-colons | awk -F: "\$1==\"fpr\"{print \$10; exit}")
+
+              cd /out/arch/x86_64
+              for pkg in *.pkg.tar.zst; do
+                if [ -n "${APT_GPG_PASSPHRASE:-}" ]; then
+                  gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+                    --default-key "$KEY_FPR" --detach-sign --use-agent "$pkg" <<< "$APT_GPG_PASSPHRASE"
+                else
+                  gpg --batch --yes --default-key "$KEY_FPR" --detach-sign "$pkg"
+                fi
+              done
+
+              repo-add --sign --key "$KEY_FPR" uapp.db.tar.gz *.pkg.tar.zst
+            '
+
+      - name: Upload Arch repo artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: repo-arch
+          path: arch-out
+
+  build-alpine-repo:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build signed Alpine APK repository in alpine container
+        env:
+          ALPINE_RSA_PRIVATE_KEY: ${{ secrets.ALPINE_RSA_PRIVATE_KEY }}
+        run: |
+          if [ -z "$ALPINE_RSA_PRIVATE_KEY" ]; then
+            echo "ERROR: Set ALPINE_RSA_PRIVATE_KEY in GitHub Actions secrets." >&2
+            exit 1
+          fi
+          mkdir -p alpine-out
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/alpine-out:/out" \
+            -e ALPINE_RSA_PRIVATE_KEY \
+            alpine:latest sh -eu -c '
+              apk add --no-cache alpine-sdk gtk4.0-dev libadwaita-dev libarchive-tools openssl
+              adduser -D builder
+              addgroup builder abuild
+              mkdir -p /home/builder/.abuild /home/builder/aport /home/builder/packages
+              printf "%s\n" "$ALPINE_RSA_PRIVATE_KEY" > /home/builder/.abuild/uapp@idevsec.com.rsa
+              openssl rsa -in /home/builder/.abuild/uapp@idevsec.com.rsa -pubout \
+                -out /home/builder/.abuild/uapp@idevsec.com.rsa.pub 2>/dev/null
+              printf "PACKAGER_PRIVKEY=\"/home/builder/.abuild/uapp@idevsec.com.rsa\"\n" \
+                > /home/builder/.abuild/abuild.conf
+
+              cp /src/packaging/alpine/APKBUILD /home/builder/aport/APKBUILD
+              chown -R builder:abuild /home/builder
+
+              su builder -c "
+                cd /home/builder/aport
+                REPODEST=/home/builder/packages abuild -r
+              "
+
+              mkdir -p /out/alpine/edge/main/x86_64
+              cp /home/builder/packages/aport/x86_64/*.apk /out/alpine/edge/main/x86_64/
+              cp /home/builder/.abuild/uapp@idevsec.com.rsa.pub /out/alpine/uapp@idevsec.com.rsa.pub
+
+              cd /out/alpine/edge/main/x86_64
+              apk index -o APKINDEX.tar.gz *.apk
+              abuild-sign -k /home/builder/.abuild/uapp@idevsec.com.rsa APKINDEX.tar.gz
+            '
+
+      - name: Upload Alpine repo artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: repo-alpine
+          path: alpine-out
+
+  deploy-pages:
+    needs: [build-apt-repo, build-arch-repo, build-alpine-repo]
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download APT repo
+        uses: actions/download-artifact@v4
+        with:
+          name: repo-apt
+          path: site
+
+      - name: Download Arch repo
+        uses: actions/download-artifact@v4
+        with:
+          name: repo-arch
+          path: site
+
+      - name: Download Alpine repo
+        uses: actions/download-artifact@v4
+        with:
+          name: repo-alpine
+          path: site
+
+      - name: Generate repository index page
+        run: |
           cat > site/index.html <<'HTML'
           <!doctype html>
-          <html><head><meta charset="utf-8"><title>Universal Linux App Installer APT Repo</title></head>
+          <html><head><meta charset="utf-8"><title>Universal Linux App Installer Repositories</title></head>
           <body>
-          <h1>Universal Linux App Installer — APT Repository</h1>
+          <h1>Universal Linux App Installer (`uapp`) — Package Repositories</h1>
+          <h2>APT (Debian / Ubuntu / Mint / Pop!_OS)</h2>
           <pre>
           curl -fsSL https://cyberhavik.github.io/universal-linux-app-installer/gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/uapp.gpg
           echo "deb [arch=amd64 signed-by=/usr/share/keyrings/uapp.gpg] https://cyberhavik.github.io/universal-linux-app-installer stable main" | sudo tee /etc/apt/sources.list.d/uapp.list
           sudo apt update &amp;&amp; sudo apt install universal-app-installer
+          </pre>
+          <h2>Pacman (Arch / CachyOS / Manjaro / EndeavourOS)</h2>
+          <pre>
+          curl -fsSL https://cyberhavik.github.io/universal-linux-app-installer/gpg.key | sudo pacman-key --add -
+          sudo pacman-key --lsign-key F6A667BA9DB94E5EB8A9374726956FCFB127EA0D
+          printf '\n[uapp]\nServer = https://cyberhavik.github.io/universal-linux-app-installer/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+          sudo pacman -Sy universal-app-installer
+          </pre>
+          <h2>APK (Alpine Linux)</h2>
+          <pre>
+          sudo wget -qP /etc/apk/keys https://cyberhavik.github.io/universal-linux-app-installer/alpine/uapp@idevsec.com.rsa.pub
+          echo "https://cyberhavik.github.io/universal-linux-app-installer/alpine/edge/main" | sudo tee -a /etc/apk/repositories
+          sudo apk update &amp;&amp; sudo apk add universal-app-installer
           </pre>
           </body></html>
           HTML
@@ -93,13 +257,6 @@ jobs:
         with:
           path: site
 
-  deploy-pages:
-    needs: build-apt-repo
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
