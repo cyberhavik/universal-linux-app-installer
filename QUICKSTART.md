@@ -45,6 +45,13 @@ nix profile install github:cyberhavik/universal-linux-app-installer
 brew install cyberhavik/tap/universal-app-installer
 ```
 
+### Flatpak (Any Linux Desktop)
+
+```bash
+flatpak remote-add --if-not-exists --user uapp https://cyberhavik.github.io/universal-linux-app-installer/flatpak/uapp.flatpakrepo
+flatpak install --user uapp com.astro.UniversalAppInstaller
+```
+
 ### Arch Linux / CachyOS / Manjaro (Pacman Repo)
 
 ```bash

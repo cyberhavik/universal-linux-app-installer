@@ -147,6 +147,14 @@ elif has_pm brew; then
     else
         brew install cyberhavik/tap/universal-app-installer
     fi
+elif has_pm flatpak; then
+    echo "Installing uapp via Flatpak repository..."
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '[dry-run] flatpak remote-add --if-not-exists --user uapp %s/flatpak/uapp.flatpakrepo && flatpak install --user -y uapp com.astro.UniversalAppInstaller\n' "$PAGES_BASE"
+    else
+        flatpak remote-add --if-not-exists --user uapp "$PAGES_BASE/flatpak/uapp.flatpakrepo"
+        flatpak install --user -y uapp com.astro.UniversalAppInstaller
+    fi
 else
     printf '%s\n' \
         "Unsupported or unrecognized Linux distribution (ID=${OS_ID:-unknown})." \
