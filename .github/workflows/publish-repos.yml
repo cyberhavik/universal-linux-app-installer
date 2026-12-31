@@ -172,6 +172,7 @@ jobs:
               printf "%s\n" "$ALPINE_RSA_PRIVATE_KEY" > /home/builder/.abuild/uapp@idevsec.com.rsa
               openssl rsa -in /home/builder/.abuild/uapp@idevsec.com.rsa -pubout \
                 -out /home/builder/.abuild/uapp@idevsec.com.rsa.pub 2>/dev/null
+              cp /home/builder/.abuild/uapp@idevsec.com.rsa.pub /etc/apk/keys/uapp@idevsec.com.rsa.pub
               printf "PACKAGER_PRIVKEY=\"/home/builder/.abuild/uapp@idevsec.com.rsa\"\n" \
                 > /home/builder/.abuild/abuild.conf
 
@@ -184,7 +185,7 @@ jobs:
               "
 
               mkdir -p /out/alpine/edge/main/x86_64
-              cp /home/builder/packages/aport/x86_64/*.apk /out/alpine/edge/main/x86_64/
+              find /home/builder/packages -name "*.apk" -exec cp {} /out/alpine/edge/main/x86_64/ \;
               cp /home/builder/.abuild/uapp@idevsec.com.rsa.pub /out/alpine/uapp@idevsec.com.rsa.pub
 
               cd /out/alpine/edge/main/x86_64
