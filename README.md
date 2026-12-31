@@ -113,10 +113,27 @@ nix profile install github:cyberhavik/universal-linux-app-installer
 brew install cyberhavik/tap/universal-app-installer
 ```
 
-### Arch Linux (Direct `pacman -U`)
+### Arch Linux / CachyOS / Manjaro / EndeavourOS (Pacman repository)
+
+```bash
+curl -fsSL https://cyberhavik.github.io/universal-linux-app-installer/gpg.key | sudo pacman-key --add -
+sudo pacman-key --lsign-key F6A667BA9DB94E5EB8A9374726956FCFB127EA0D
+printf '\n[uapp]\nServer = https://cyberhavik.github.io/universal-linux-app-installer/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Sy universal-app-installer
+```
+
+Or install the release package directly:
 
 ```bash
 sudo pacman -U https://github.com/cyberhavik/universal-linux-app-installer/releases/download/v1.2.0/universal-app-installer-1.2.0-1-x86_64.pkg.tar.zst
+```
+
+### Alpine Linux (APK repository)
+
+```bash
+sudo wget -qP /etc/apk/keys https://cyberhavik.github.io/universal-linux-app-installer/alpine/uapp@idevsec.com.rsa.pub
+echo "https://cyberhavik.github.io/universal-linux-app-installer/alpine/edge/main" | sudo tee -a /etc/apk/repositories
+sudo apk update && sudo apk add universal-app-installer
 ```
 
 ### Direct release packages
