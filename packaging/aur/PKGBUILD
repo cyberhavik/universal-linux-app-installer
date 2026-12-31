@@ -1,0 +1,28 @@
+# Maintainer: Saurav Kumar <saurav@idevsec.com>
+pkgname=universal-app-installer
+pkgver=1.2.0
+pkgrel=1
+pkgdesc="Graphical and native Linux package installer (.deb, .rpm, .AppImage, .pkg.tar.zst, .flatpak)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/cyberhavik/universal-linux-app-installer"
+license=('MIT')
+depends=('gtk4' 'libadwaita' 'libarchive')
+optdepends=(
+  'flatpak: install Flatpak bundles'
+  'squashfs-tools: extract AppImage desktop entries and icons'
+  'sudo: authorize system package installs'
+)
+makedepends=('gcc' 'make' 'pkgconf')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('aa0a7b492b10b5d6f83201d658b874b3ce6a4b06515eaca2dc7635a5e440726b')
+
+build() {
+  cd "universal-linux-app-installer-$pkgver"
+  make
+}
+
+package() {
+  cd "universal-linux-app-installer-$pkgver"
+  make DESTDIR="$pkgdir" PREFIX=/usr install
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

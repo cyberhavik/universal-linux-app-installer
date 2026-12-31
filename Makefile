@@ -23,6 +23,7 @@ BINDIR      ?= $(PREFIX)/bin
 DATADIR     ?= $(PREFIX)/share
 APPDIR      ?= $(DATADIR)/applications
 ICONDIR     ?= $(DATADIR)/icons/hicolor/scalable/apps
+METAINFODIR ?= $(DATADIR)/metainfo
 
 USER_BINDIR  := $(HOME)/.local/bin
 USER_APPDIR  := $(HOME)/.local/share/applications
@@ -53,6 +54,7 @@ install: $(TARGET)
 	install -Dm755 $(SYSTEM_SCRIPT) $(DESTDIR)$(BINDIR)/uapp-system
 	install -Dm644 packaging/com.astro.UniversalAppInstaller.desktop $(DESTDIR)$(APPDIR)/com.astro.UniversalAppInstaller.desktop
 	install -Dm644 assets/com.astro.UniversalAppInstaller.svg $(DESTDIR)$(ICONDIR)/com.astro.UniversalAppInstaller.svg
+	install -Dm644 packaging/com.astro.UniversalAppInstaller.metainfo.xml $(DESTDIR)$(METAINFODIR)/com.astro.UniversalAppInstaller.metainfo.xml
 
 install-user: $(TARGET)
 	install -Dm755 $(TARGET) $(USER_BINDIR)/$(TARGET)

@@ -1,0 +1,3 @@
+Universal Linux App Installer (uapp) is a native GTK4/Libadwaita desktop
+utility for reviewing and installing compatible Linux application packages
+(.deb, .rpm, .AppImage, .pkg.tar.zst, .flatpak).

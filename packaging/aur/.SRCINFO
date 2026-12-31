@@ -1,0 +1,21 @@
+pkgbase = universal-app-installer
+	pkgdesc = Graphical and native Linux package installer (.deb, .rpm, .AppImage, .pkg.tar.zst, .flatpak)
+	pkgver = 1.2.0
+	pkgrel = 1
+	url = https://github.com/cyberhavik/universal-linux-app-installer
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	makedepends = gcc
+	makedepends = make
+	makedepends = pkgconf
+	depends = gtk4
+	depends = libadwaita
+	depends = libarchive
+	optdepends = flatpak: install Flatpak bundles
+	optdepends = squashfs-tools: extract AppImage desktop entries and icons
+	optdepends = sudo: authorize system package installs
+	source = universal-app-installer-1.2.0.tar.gz::https://github.com/cyberhavik/universal-linux-app-installer/archive/refs/tags/v1.2.0.tar.gz
+	sha256sums = aa0a7b492b10b5d6f83201d658b874b3ce6a4b06515eaca2dc7635a5e440726b
+
+pkgname = universal-app-installer

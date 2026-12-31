@@ -3,6 +3,27 @@ uapp
 *.o
 *.so
 *.rpm
+*.deb
+*.apk
+*.pkg.tar.zst
+*.snap
+*.flatpak
+*.AppImage
+*.tar.gz
 dist/
 build/
+site/
+build-dir/
+.flatpak-builder/
+result
+result-*
+packaging/aur/pkg/
+packaging/aur/src/
+
+# Signing keys & local tooling
+*.gpg
+*.asc
+*.key
+*.pem
+GEMINI.md
 .DS_Store

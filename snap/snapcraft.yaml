@@ -1,0 +1,46 @@
+name: universal-app-installer
+base: core24
+version: '1.2.0'
+summary: Graphical and native Linux package installer (uapp)
+description: |
+  Universal Linux App Installer (uapp) is a native GTK4/Libadwaita desktop
+  utility for reviewing and installing compatible Linux packages (.deb, .rpm,
+  .AppImage, .pkg.tar.zst, .flatpak) for your account or delegating native
+  packages to the host package manager.
+license: MIT
+grade: stable
+# Note: Strict confinement blocks host package managers (apt/dnf/pacman).
+# Request classic confinement on forum.snapcraft.io if system-wide delegation
+# must work inside the Snap, or keep strict for user-space installs only.
+confinement: strict
+
+apps:
+  uapp:
+    command: usr/bin/uapp
+    extensions: [gnome]
+    desktop: usr/share/applications/com.astro.UniversalAppInstaller.desktop
+    plugs:
+      - home
+      - desktop
+      - desktop-legacy
+      - wayland
+      - x11
+      - removable-media
+
+parts:
+  uapp:
+    plugin: make
+    source: .
+    build-packages:
+      - gcc
+      - make
+      - pkg-config
+      - libgtk-4-dev
+      - libadwaita-1-dev
+    stage-packages:
+      - libarchive-tools
+    make-parameters:
+      - PREFIX=/usr
+    override-install: |
+      make DESTDIR="$CRAFT_PART_INSTALL" PREFIX=/usr install
+      install -Dm644 LICENSE "$CRAFT_PART_INSTALL/usr/share/licenses/universal-app-installer/LICENSE"

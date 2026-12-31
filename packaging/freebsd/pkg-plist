@@ -1,0 +1,6 @@
+bin/uapp
+bin/uapp-system
+bin/universal-app-installer
+share/applications/com.astro.UniversalAppInstaller.desktop
+share/icons/hicolor/scalable/apps/com.astro.UniversalAppInstaller.svg
+share/metainfo/com.astro.UniversalAppInstaller.metainfo.xml

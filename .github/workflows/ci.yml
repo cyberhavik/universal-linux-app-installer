@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
+            libarchive-tools desktop-file-utils appstream
+
+      - name: Build
+        run: make
+
+      - name: Run smoke tests
+        run: make test
+
+      - name: Validate desktop entry and AppStream metainfo
+        run: |
+          desktop-file-validate packaging/com.astro.UniversalAppInstaller.desktop
+          appstreamcli validate --no-net packaging/com.astro.UniversalAppInstaller.metainfo.xml

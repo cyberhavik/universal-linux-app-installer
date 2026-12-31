@@ -1,0 +1,22 @@
+Source: universal-app-installer
+Section: utils
+Priority: optional
+Maintainer: Saurav Kumar <saurav@idevsec.com>
+Build-Depends: debhelper-compat (= 13),
+               gcc,
+               make,
+               pkg-config,
+               libgtk-4-dev (>= 4.8),
+               libadwaita-1-dev (>= 1.2)
+Standards-Version: 4.6.2
+Homepage: https://github.com/cyberhavik/universal-linux-app-installer
+Rules-Requires-Root: no
+
+Package: universal-app-installer
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, libarchive-tools
+Suggests: flatpak, desktop-file-utils, sudo, squashfs-tools
+Description: Graphical and native Linux package installer
+ Review compatible Linux packages (.deb, .rpm, .AppImage, .pkg.tar.zst,
+ .flatpak) and install them for your account, or use the host package
+ manager for a system installation.

@@ -1,0 +1,13 @@
+#!/usr/bin/make -f
+%:
+	dh $@
+
+override_dh_auto_build:
+	$(MAKE) PREFIX=/usr
+
+override_dh_auto_install:
+	$(MAKE) DESTDIR=$(CURDIR)/debian/universal-app-installer PREFIX=/usr install
+	install -Dm644 LICENSE $(CURDIR)/debian/universal-app-installer/usr/share/doc/universal-app-installer/copyright
+
+override_dh_auto_test:
+	# GUI and package-manager integration tests are skipped in headless chroots.

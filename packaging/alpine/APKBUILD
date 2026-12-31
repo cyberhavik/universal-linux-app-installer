@@ -1,0 +1,26 @@
+# Maintainer: Saurav Kumar <saurav@idevsec.com>
+pkgname=universal-app-installer
+pkgver=1.2.0
+pkgrel=0
+pkgdesc="Graphical and native Linux package installer (.deb, .rpm, .AppImage, .pkg.tar.zst, .flatpak)"
+url="https://github.com/cyberhavik/universal-linux-app-installer"
+arch="all"
+license="MIT"
+depends="libarchive-tools"
+makedepends="gtk4.0-dev libadwaita-dev pkgconf"
+options="!check" # GUI + interactive package-manager smoke tests require a desktop session
+source="$pkgname-$pkgver.tar.gz::https://github.com/cyberhavik/universal-linux-app-installer/archive/refs/tags/v$pkgver.tar.gz"
+builddir="$srcdir/universal-linux-app-installer-$pkgver"
+
+build() {
+	make PREFIX=/usr
+}
+
+package() {
+	make DESTDIR="$pkgdir" PREFIX=/usr install
+	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
+sha512sums="
+4d8bff106f680e69e4dd7d724699f0dff8f412d7cdd6b751e24f810fe95e40fda8e0fb3d34e80b6da430198c74f71f7d62e00309d70f83266e563655d8fc68d4  universal-app-installer-1.2.0.tar.gz
+"

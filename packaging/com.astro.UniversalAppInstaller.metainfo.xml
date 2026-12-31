@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.astro.UniversalAppInstaller</id>
+  <name>Universal Linux App Installer</name>
+  <summary>Review, install, and manage Linux application packages</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="com.idevsec">
+    <name>Saurav Kumar</name>
+  </developer>
+  <description>
+    <p>
+      Universal Linux App Installer (uapp) is a native GTK4 and Libadwaita
+      desktop utility for reviewing and installing compatible Linux packages
+      (.deb, .rpm, .AppImage, .pkg.tar.zst, .flatpak, tarballs, and ZIP
+      archives) for your user account, or delegating native packages to the
+      host package manager.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.astro.UniversalAppInstaller.desktop</launchable>
+  <url type="homepage">https://github.com/cyberhavik/universal-linux-app-installer</url>
+  <url type="bugtracker">https://github.com/cyberhavik/universal-linux-app-installer/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Universal Linux App Installer main window</caption>
+      <image>https://raw.githubusercontent.com/cyberhavik/universal-linux-app-installer/main/assets/uapp-screenshot.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.2.0" date="2026-12-31">
+      <description>
+        <p>Extract Type 2 AppImage desktop entries and icons, honor .desktop Icon= entries, and display exported Flatpak icons.</p>
+      </description>
+    </release>
+    <release version="1.1.0" date="2026-12-23" />
+    <release version="1.0.0" date="2026-11-24" />
+  </releases>
+</component>

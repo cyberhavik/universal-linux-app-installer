@@ -1,0 +1,105 @@
+name: Publish APT Repo to GitHub Pages
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-apt
+  cancel-in-progress: false
+
+jobs:
+  build-apt-repo:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build and APT repo tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
+            libarchive-tools desktop-file-utils dpkg-dev apt-utils gnupg zstd
+
+      - name: Build release .deb
+        run: |
+          ./packaging/build-release.sh "$PWD/dist" glibc
+
+      - name: Generate GPG-signed APT repository
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          if [ -z "$APT_GPG_PRIVATE_KEY" ]; then
+            echo "ERROR: Set APT_GPG_PRIVATE_KEY (and optional APT_GPG_PASSPHRASE) in GitHub Actions secrets." >&2
+            exit 1
+          fi
+
+          mkdir -p site/pool/main site/dists/stable/main/binary-amd64
+          cp dist/universal-app-installer_*_amd64.deb site/pool/main/
+
+          printf '%s' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+          KEY_FPR=$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')
+          gpg --armor --export "$KEY_FPR" > site/gpg.key
+
+          (
+            cd site
+            dpkg-scanpackages --arch amd64 pool/main > dists/stable/main/binary-amd64/Packages
+            gzip -k -f dists/stable/main/binary-amd64/Packages
+            cd dists/stable
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin="cyberhavik" \
+              -o APT::FTPArchive::Release::Label="Universal Linux App Installer" \
+              -o APT::FTPArchive::Release::Suite="stable" \
+              -o APT::FTPArchive::Release::Codename="stable" \
+              -o APT::FTPArchive::Release::Architectures="amd64" \
+              -o APT::FTPArchive::Release::Components="main" \
+              release . > Release
+
+            if [ -n "$APT_GPG_PASSPHRASE" ]; then
+              gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+                --default-key "$KEY_FPR" -abs -o Release.gpg Release <<< "$APT_GPG_PASSPHRASE"
+              gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+                --default-key "$KEY_FPR" --clearsign -o InRelease Release <<< "$APT_GPG_PASSPHRASE"
+            else
+              gpg --batch --yes --default-key "$KEY_FPR" -abs -o Release.gpg Release
+              gpg --batch --yes --default-key "$KEY_FPR" --clearsign -o InRelease Release
+            fi
+          )
+
+          cat > site/index.html <<'HTML'
+          <!doctype html>
+          <html><head><meta charset="utf-8"><title>Universal Linux App Installer APT Repo</title></head>
+          <body>
+          <h1>Universal Linux App Installer — APT Repository</h1>
+          <pre>
+          curl -fsSL https://cyberhavik.github.io/universal-linux-app-installer/gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/uapp.gpg
+          echo "deb [arch=amd64 signed-by=/usr/share/keyrings/uapp.gpg] https://cyberhavik.github.io/universal-linux-app-installer stable main" | sudo tee /etc/apt/sources.list.d/uapp.list
+          sudo apt update &amp;&amp; sudo apt install universal-app-installer
+          </pre>
+          </body></html>
+          HTML
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy-pages:
+    needs: build-apt-repo
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

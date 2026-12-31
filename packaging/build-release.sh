@@ -26,7 +26,7 @@ cat > "$root/DEBIAN/control" <<META
 Package: universal-app-installer
 Version: $version
 Architecture: amd64
-Maintainer: Universal Linux App Installer contributors <172996345+cyberhavik@users.noreply.github.com>
+Maintainer: Saurav Kumar <saurav@idevsec.com>
 Homepage: https://github.com/cyberhavik/universal-linux-app-installer
 Section: utils
 Priority: optional

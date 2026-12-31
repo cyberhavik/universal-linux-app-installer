@@ -71,6 +71,23 @@ A recognized package format is only one part of compatibility. For example, extr
 
 ## Install uapp itself
 
+### APT repository (Debian, Ubuntu, Linux Mint, Pop!_OS)
+
+```bash
+curl -fsSL https://cyberhavik.github.io/universal-linux-app-installer/gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/uapp.gpg
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/uapp.gpg] https://cyberhavik.github.io/universal-linux-app-installer stable main" | sudo tee /etc/apt/sources.list.d/uapp.list
+sudo apt update
+sudo apt install universal-app-installer
+```
+
+### Nix / NixOS (Flake)
+
+```bash
+nix profile install github:cyberhavik/universal-linux-app-installer
+```
+
+### Direct release packages
+
 Download the matching **x86-64** package from [v1.2.0 Releases](https://github.com/cyberhavik/universal-linux-app-installer/releases/tag/v1.2.0). Run the corresponding command in the download folder, then open **Universal Linux App Installer** or type `uapp`.
 
 | Distribution | Installation command |
@@ -114,6 +131,8 @@ make install-user
 
 For a shared installation, build as your regular user and then run `sudo make install PREFIX=/usr/local`. Keep the GTK and Libadwaita runtime libraries installed. Install `bsdtar` for archive support and optionally `flatpak` for Flatpak support.
 
+Packaging recipes for additional distributions and stores are included in [`packaging/`](packaging/) (Arch AUR, Alpine `APKBUILD`, Debian source, Fedora/openSUSE `.spec`, Flatpak, FreeBSD port, Homebrew formula, Termux) and [`snap/snapcraft.yaml`](snap/snapcraft.yaml).
+
 ## Manage apps and test
 
 ```bash
@@ -123,6 +142,10 @@ make test
 ```
 
 Uninstalling a managed archive or AppImage removes its files and owned shortcuts. Personal settings stay in place. Use `uapp --purge` only for an exact Flatpak ID shown by `uapp --list`. The smoke tests require Bash, `bsdtar`, and a regular user account. They use a temporary home.
+
+## Documentation
+
+- [Quickstart](QUICKSTART.md) | [Changelog](CHANGELOG.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Code of Conduct](CODE_OF_CONDUCT.md) | [Authors](AUTHORS.md)
 
 ## License
 
