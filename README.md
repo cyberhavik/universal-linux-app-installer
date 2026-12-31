@@ -92,6 +92,12 @@ nix profile install github:cyberhavik/universal-linux-app-installer
 brew install cyberhavik/tap/universal-app-installer
 ```
 
+### Arch Linux (Direct `pacman -U`)
+
+```bash
+sudo pacman -U https://github.com/cyberhavik/universal-linux-app-installer/releases/download/v1.2.0/universal-app-installer-1.2.0-1-x86_64.pkg.tar.zst
+```
+
 ### Direct release packages
 
 Download the matching **x86-64** package from [v1.2.0 Releases](https://github.com/cyberhavik/universal-linux-app-installer/releases/tag/v1.2.0). Run the corresponding command in the download folder, then open **Universal Linux App Installer** or type `uapp`.
