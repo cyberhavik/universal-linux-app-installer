@@ -265,8 +265,56 @@ jobs:
           name: repo-termux
           path: termux-out
 
+  build-flatpak-repo:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Flatpak builder tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder ostree gnupg
+
+      - name: Build GPG-signed Flatpak OSTree repository
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          if [ -z "$APT_GPG_PRIVATE_KEY" ]; then
+            echo "ERROR: Set APT_GPG_PRIVATE_KEY in GitHub Actions secrets." >&2
+            exit 1
+          fi
+          printf '%s' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+          KEY_FPR=$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')
+
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          mkdir -p flatpak-out/flatpak/repo
+
+          flatpak-builder --user --force-clean --install-deps-from=flathub \
+            --repo=flatpak-out/flatpak/repo \
+            --gpg-sign="$KEY_FPR" \
+            flatpak-build-dir \
+            packaging/flatpak/com.astro.UniversalAppInstaller.yml
+
+          flatpak build-update-repo --gpg-sign="$KEY_FPR" --generate-static-deltas flatpak-out/flatpak/repo
+
+          GPG_B64=$(gpg --export "$KEY_FPR" | base64 -w0)
+          cat > flatpak-out/flatpak/uapp.flatpakrepo <<EOF
+          [Flatpak Repo]
+          Title=Universal Linux App Installer (uapp)
+          Url=https://cyberhavik.github.io/universal-linux-app-installer/flatpak/repo
+          Homepage=https://github.com/cyberhavik/universal-linux-app-installer
+          GPGKey=$GPG_B64
+          EOF
+
+      - name: Upload Flatpak repo artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: repo-flatpak
+          path: flatpak-out
+
   deploy-pages:
-    needs: [build-apt-repo, build-arch-repo, build-alpine-repo, build-termux-repo]
+    needs: [build-apt-repo, build-arch-repo, build-alpine-repo, build-termux-repo, build-flatpak-repo]
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -294,6 +342,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: repo-termux
+          path: site
+
+      - name: Download Flatpak repo
+        uses: actions/download-artifact@v4
+        with:
+          name: repo-flatpak
           path: site
 
       - name: Generate repository index page
@@ -329,6 +383,11 @@ jobs:
           curl -fsSL https://cyberhavik.github.io/universal-linux-app-installer/gpg.key | gpg --dearmor -o "$PREFIX/etc/apt/trusted.gpg.d/uapp.gpg"
           echo "deb [arch=aarch64] https://cyberhavik.github.io/universal-linux-app-installer/termux termux main" &gt; "$PREFIX/etc/apt/sources.list.d/uapp.list"
           pkg update &amp;&amp; pkg install universal-app-installer
+          </pre>
+          <h2>Flatpak (Any Linux Desktop)</h2>
+          <pre>
+          flatpak remote-add --if-not-exists --user uapp https://cyberhavik.github.io/universal-linux-app-installer/flatpak/uapp.flatpakrepo
+          flatpak install --user uapp com.astro.UniversalAppInstaller
           </pre>
           </body></html>
           HTML
