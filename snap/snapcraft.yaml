@@ -41,6 +41,6 @@ parts:
       - libarchive-tools
     make-parameters:
       - PREFIX=/usr
-    override-install: |
-      make DESTDIR="$CRAFT_PART_INSTALL" PREFIX=/usr install
+    override-build: |
+      craftctl default
       install -Dm644 LICENSE "$CRAFT_PART_INSTALL/usr/share/licenses/universal-app-installer/LICENSE"
