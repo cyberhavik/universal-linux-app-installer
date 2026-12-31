@@ -128,6 +128,12 @@ flatpak remote-add --if-not-exists --user uapp https://cyberhavik.github.io/univ
 flatpak install --user uapp com.astro.UniversalAppInstaller
 ```
 
+### Snap (Ubuntu / Snap Store)
+
+```bash
+sudo snap install universal-app-installer
+```
+
 ### Arch Linux / CachyOS / Manjaro / EndeavourOS (Pacman repository)
 
 ```bash
