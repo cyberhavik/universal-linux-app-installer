@@ -71,6 +71,14 @@ A recognized package format is only one part of compatibility. For example, extr
 
 ## Install uapp itself
 
+### Universal 1-Line Installer (Recommended)
+
+Works across **Debian, Ubuntu, Mint, Pop!_OS, Fedora, openSUSE, Arch, CachyOS, Manjaro, Alpine, Nix, and Homebrew**:
+
+```bash
+curl -fsSL https://cyberhavik.github.io/universal-linux-app-installer/install.sh | sh
+```
+
 ### APT repository (Debian, Ubuntu, Linux Mint, Pop!_OS)
 
 ```bash

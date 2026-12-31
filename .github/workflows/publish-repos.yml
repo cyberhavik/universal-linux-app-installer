@@ -43,6 +43,7 @@ jobs:
           fi
 
           mkdir -p site/pool/main site/dists/stable/main/binary-amd64
+          cp scripts/install.sh site/install.sh
           cp dist/universal-app-installer_*_amd64.deb site/pool/main/
 
           printf '%s' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
@@ -231,6 +232,8 @@ jobs:
           <html><head><meta charset="utf-8"><title>Universal Linux App Installer Repositories</title></head>
           <body>
           <h1>Universal Linux App Installer (`uapp`) — Package Repositories</h1>
+          <h2>Universal 1-Line Installer</h2>
+          <pre>curl -fsSL https://cyberhavik.github.io/universal-linux-app-installer/install.sh | sh</pre>
           <h2>APT (Debian / Ubuntu / Mint / Pop!_OS)</h2>
           <pre>
           curl -fsSL https://cyberhavik.github.io/universal-linux-app-installer/gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/uapp.gpg

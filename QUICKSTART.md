@@ -4,6 +4,12 @@ Get `uapp` installed and running in under a minute.
 
 ## 1. Install `uapp`
 
+### Universal 1-Line Installer (Any Supported Distro)
+
+```bash
+curl -fsSL https://cyberhavik.github.io/universal-linux-app-installer/install.sh | sh
+```
+
 ### Debian / Ubuntu / Linux Mint / Pop!_OS (APT Repo)
 
 ```bash
