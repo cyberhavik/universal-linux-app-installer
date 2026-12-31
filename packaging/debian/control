@@ -15,6 +15,7 @@ Rules-Requires-Root: no
 Package: universal-app-installer
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}, libarchive-tools
+Provides: uapp
 Suggests: flatpak, desktop-file-utils, sudo, squashfs-tools
 Description: Graphical and native Linux package installer
  Review compatible Linux packages (.deb, .rpm, .AppImage, .pkg.tar.zst,

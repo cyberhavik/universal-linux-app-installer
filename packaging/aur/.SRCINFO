@@ -6,6 +6,7 @@ pkgbase = universal-app-installer
 	arch = x86_64
 	arch = aarch64
 	license = MIT
+	provides = uapp
 	makedepends = gcc
 	makedepends = make
 	makedepends = pkgconf

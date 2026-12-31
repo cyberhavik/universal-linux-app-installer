@@ -6,6 +6,7 @@ License:        MIT
 URL:            https://github.com/cyberhavik/universal-linux-app-installer
 BuildArch:      x86_64
 %global debug_package %{nil}
+Provides:       uapp
 Requires:       bsdtar
 Suggests:       flatpak, squashfs-tools
 

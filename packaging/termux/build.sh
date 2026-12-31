@@ -7,6 +7,7 @@ TERMUX_PKG_SRCURL="https://github.com/cyberhavik/universal-linux-app-installer/a
 TERMUX_PKG_SHA256=1a55307cb8c1686284128c1499723a733ca818e9f8f75ea6dc1d89218c3ce366
 TERMUX_PKG_AUTO_UPDATE=true
 TERMUX_PKG_DEPENDS="gtk4, libadwaita, libarchive"
+TERMUX_PKG_PROVIDES="uapp"
 TERMUX_PKG_BUILD_IN_SRC=true
 
 termux_step_make() {

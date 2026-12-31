@@ -31,6 +31,7 @@ Homepage: https://github.com/cyberhavik/universal-linux-app-installer
 Section: utils
 Priority: optional
 Depends: libc6 (>= 2.34), libgtk-4-1 (>= 4.8), libadwaita-1-0 (>= 1.2), libarchive-tools
+Provides: uapp
 Suggests: flatpak, desktop-file-utils, sudo, squashfs-tools
 Description: Graphical and native Linux package installer
  Review compatible Linux packages and install them for your account, or use
@@ -50,6 +51,7 @@ packager = Universal Linux App Installer contributors
 size = $(du -sb "$root/usr" | cut -f1)
 arch = x86_64
 license = MIT
+provides = uapp
 depend = gtk4
 depend = libadwaita
 depend = libarchive

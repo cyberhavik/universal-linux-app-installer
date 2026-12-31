@@ -6,6 +6,7 @@ pkgdesc="Graphical and native Linux package installer (.deb, .rpm, .AppImage, .p
 url="https://github.com/cyberhavik/universal-linux-app-installer"
 arch="all"
 license="MIT"
+provides="uapp"
 depends="libarchive-tools"
 makedepends="gtk4.0-dev libadwaita-dev pkgconf"
 options="!check" # GUI + interactive package-manager smoke tests require a desktop session

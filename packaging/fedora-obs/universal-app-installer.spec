@@ -11,6 +11,7 @@ BuildRequires:  make
 BuildRequires:  pkgconfig(gtk4) >= 4.8
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.2
 BuildRequires:  desktop-file-utils
+Provides:       uapp
 
 %if 0%{?suse_version}
 Requires:       bsdtar

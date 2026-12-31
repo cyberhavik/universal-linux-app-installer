@@ -6,6 +6,7 @@ pkgdesc="Graphical and native Linux package installer (.deb, .rpm, .AppImage, .p
 arch=('x86_64' 'aarch64')
 url="https://github.com/cyberhavik/universal-linux-app-installer"
 license=('MIT')
+provides=('uapp')
 depends=('gtk4' 'libadwaita' 'libarchive')
 optdepends=(
   'flatpak: install Flatpak bundles'
