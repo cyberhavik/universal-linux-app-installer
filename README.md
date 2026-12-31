@@ -144,6 +144,14 @@ echo "https://cyberhavik.github.io/universal-linux-app-installer/alpine/edge/mai
 sudo apk update && sudo apk add universal-app-installer
 ```
 
+### Termux (Android `aarch64`, Termux-X11)
+
+```bash
+curl -fsSL https://cyberhavik.github.io/universal-linux-app-installer/gpg.key | gpg --dearmor -o "$PREFIX/etc/apt/trusted.gpg.d/uapp.gpg"
+echo "deb [arch=aarch64] https://cyberhavik.github.io/universal-linux-app-installer/termux termux main" > "$PREFIX/etc/apt/sources.list.d/uapp.list"
+pkg update && pkg install universal-app-installer
+```
+
 ### Direct release packages
 
 Download the matching **x86-64** package from [v1.2.0 Releases](https://github.com/cyberhavik/universal-linux-app-installer/releases/tag/v1.2.0). Run the corresponding command in the download folder, then open **Universal Linux App Installer** or type `uapp`.

@@ -64,7 +64,22 @@ has_pm() {
     command -v "$1" >/dev/null 2>&1
 }
 
-if has_pm apt-get && { [ "$OS_ID" = "debian" ] || [ "$OS_ID" = "ubuntu" ] || [ "$OS_ID" = "linuxmint" ] || [ "$OS_ID" = "pop" ] || printf '%s' "$OS_LIKE" | grep -Eq '(debian|ubuntu)'; }; then
+if [ -n "${TERMUX_VERSION:-}" ]; then
+    echo "Installing uapp via Termux APT repository..."
+    FETCH=$(fetch_cmd "$PAGES_BASE/gpg.key")
+    CMD="
+        mkdir -p \"\$PREFIX/etc/apt/trusted.gpg.d\" \"\$PREFIX/etc/apt/sources.list.d\"
+        $FETCH | gpg --dearmor --yes -o \"\$PREFIX/etc/apt/trusted.gpg.d/uapp.gpg\"
+        printf '%s\n' 'deb [arch=aarch64] $PAGES_BASE/termux termux main' > \"\$PREFIX/etc/apt/sources.list.d/uapp.list\"
+        pkg update
+        pkg install -y universal-app-installer
+    "
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '[dry-run] %s\n' "$CMD"
+    else
+        sh -c "$CMD"
+    fi
+elif has_pm apt-get && { [ "$OS_ID" = "debian" ] || [ "$OS_ID" = "ubuntu" ] || [ "$OS_ID" = "linuxmint" ] || [ "$OS_ID" = "pop" ] || printf '%s' "$OS_LIKE" | grep -Eq '(debian|ubuntu)'; }; then
     echo "Installing uapp via signed APT repository..."
     FETCH=$(fetch_cmd "$PAGES_BASE/gpg.key")
     run_root "

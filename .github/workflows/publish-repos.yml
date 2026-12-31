@@ -200,8 +200,76 @@ jobs:
           name: repo-alpine
           path: alpine-out
 
+  build-termux-repo:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install APT repo tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils gnupg
+
+      - name: Build Termux aarch64 .deb in Termux NDK container
+        run: |
+          git clone --depth 1 https://github.com/termux/termux-packages.git /tmp/termux-packages
+          mkdir -p /tmp/termux-packages/x11-packages/universal-app-installer /tmp/termux-packages/output
+          cp packaging/termux/build.sh /tmp/termux-packages/x11-packages/universal-app-installer/build.sh
+          chmod -R a+rwX /tmp/termux-packages
+          docker run --rm \
+            --security-opt seccomp=/tmp/termux-packages/scripts/profile.json \
+            --cap-add SYS_ADMIN \
+            --device /dev/fuse \
+            -v /tmp/termux-packages:/home/builder/termux-packages \
+            -w /home/builder/termux-packages \
+            ghcr.io/termux/package-builder \
+            ./build-package.sh -I -a aarch64 universal-app-installer
+
+      - name: Generate GPG-signed Termux APT repository
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          mkdir -p termux-out/termux/pool/main termux-out/termux/dists/termux/main/binary-aarch64
+          cp /tmp/termux-packages/output/universal-app-installer_*_aarch64.deb termux-out/termux/pool/main/
+
+          printf '%s' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+          KEY_FPR=$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')
+
+          (
+            cd termux-out/termux
+            dpkg-scanpackages --arch aarch64 pool/main > dists/termux/main/binary-aarch64/Packages
+            gzip -k -f dists/termux/main/binary-aarch64/Packages
+            cd dists/termux
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin="cyberhavik" \
+              -o APT::FTPArchive::Release::Label="Universal Linux App Installer Termux" \
+              -o APT::FTPArchive::Release::Suite="termux" \
+              -o APT::FTPArchive::Release::Codename="termux" \
+              -o APT::FTPArchive::Release::Architectures="aarch64" \
+              -o APT::FTPArchive::Release::Components="main" \
+              release . > Release
+
+            if [ -n "$APT_GPG_PASSPHRASE" ]; then
+              gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+                --default-key "$KEY_FPR" -abs -o Release.gpg Release <<< "$APT_GPG_PASSPHRASE"
+              gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+                --default-key "$KEY_FPR" --clearsign -o InRelease Release <<< "$APT_GPG_PASSPHRASE"
+            else
+              gpg --batch --yes --default-key "$KEY_FPR" -abs -o Release.gpg Release
+              gpg --batch --yes --default-key "$KEY_FPR" --clearsign -o InRelease Release
+            fi
+          )
+
+      - name: Upload Termux repo artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: repo-termux
+          path: termux-out
+
   deploy-pages:
-    needs: [build-apt-repo, build-arch-repo, build-alpine-repo]
+    needs: [build-apt-repo, build-arch-repo, build-alpine-repo, build-termux-repo]
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -223,6 +291,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: repo-alpine
+          path: site
+
+      - name: Download Termux repo
+        uses: actions/download-artifact@v4
+        with:
+          name: repo-termux
           path: site
 
       - name: Generate repository index page
@@ -252,6 +326,12 @@ jobs:
           sudo wget -qP /etc/apk/keys https://cyberhavik.github.io/universal-linux-app-installer/alpine/uapp@idevsec.com.rsa.pub
           echo "https://cyberhavik.github.io/universal-linux-app-installer/alpine/edge/main" | sudo tee -a /etc/apk/repositories
           sudo apk update &amp;&amp; sudo apk add universal-app-installer
+          </pre>
+          <h2>PKG (Termux / Android aarch64)</h2>
+          <pre>
+          curl -fsSL https://cyberhavik.github.io/universal-linux-app-installer/gpg.key | gpg --dearmor -o "$PREFIX/etc/apt/trusted.gpg.d/uapp.gpg"
+          echo "deb [arch=aarch64] https://cyberhavik.github.io/universal-linux-app-installer/termux termux main" &gt; "$PREFIX/etc/apt/sources.list.d/uapp.list"
+          pkg update &amp;&amp; pkg install universal-app-installer
           </pre>
           </body></html>
           HTML
