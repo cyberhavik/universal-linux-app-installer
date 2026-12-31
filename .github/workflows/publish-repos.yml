@@ -217,10 +217,7 @@ jobs:
           mkdir -p /tmp/termux-packages/x11-packages/universal-app-installer /tmp/termux-packages/output
           cp packaging/termux/build.sh /tmp/termux-packages/x11-packages/universal-app-installer/build.sh
           chmod -R a+rwX /tmp/termux-packages
-          docker run --rm \
-            --security-opt seccomp=/tmp/termux-packages/scripts/profile.json \
-            --cap-add SYS_ADMIN \
-            --device /dev/fuse \
+          docker run --rm --privileged \
             -v /tmp/termux-packages:/home/builder/termux-packages \
             -w /home/builder/termux-packages \
             ghcr.io/termux/package-builder \
