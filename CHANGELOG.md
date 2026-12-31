@@ -6,9 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-31
+
 ### Added
-- Multi-distro packaging recipes in `packaging/` (Debian source, Alpine `APKBUILD`, Arch AUR `PKGBUILD`/`.SRCINFO`, Fedora/openSUSE source `.spec`, Flatpak manifest, FreeBSD port, Homebrew formula, Termux recipe), `snap/snapcraft.yaml`, and `flake.nix`.
-- Automated GitHub Actions workflow (`.github/workflows/publish-repos.yml`) to build and publish a GPG-signed APT repository on GitHub Pages.
+- Multi-distro packaging recipes in `packaging/`, `snap/snapcraft.yaml`, `flake.nix`, and `packaging/com.astro.UniversalAppInstaller.metainfo.xml`.
+- Automated GitHub Actions workflows for CI (`.github/workflows/ci.yml`), GitHub Pages APT/Arch/Alpine repositories (`.github/workflows/publish-repos.yml`), and Snapcraft (`.github/workflows/publish-snap.yml`).
+- Universal 1-line installer script (`scripts/install.sh`).
+- Termux support in `scripts/uapp-system` (`TERMUX_VERSION` / unprivileged `pkg install`) and `src/main.c` (`$PREFIX/bin/sh` fallback).
 - Community and project documentation (`QUICKSTART.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `AUTHORS.md`, `CHANGELOG.md`).
 
 ## [1.2.0] - 2026-12-31
@@ -31,7 +35,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Initial release of Universal Linux App Installer (`uapp`) written in Native C with GTK4 and Libadwaita.
 - Graphical drag-and-drop and CLI installation/uninstallation for `.deb`, `.rpm`, `.AppImage`, `.pkg.tar.zst`, `.flatpak`, and portable archives.
 
-[Unreleased]: https://github.com/cyberhavik/universal-linux-app-installer/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/cyberhavik/universal-linux-app-installer/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/cyberhavik/universal-linux-app-installer/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/cyberhavik/universal-linux-app-installer/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/cyberhavik/universal-linux-app-installer/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/cyberhavik/universal-linux-app-installer/releases/tag/v1.0.0
