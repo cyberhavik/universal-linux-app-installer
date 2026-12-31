@@ -12,6 +12,22 @@ echo "deb [arch=amd64 signed-by=/usr/share/keyrings/uapp.gpg] https://cyberhavik
 sudo apt update && sudo apt install universal-app-installer
 ```
 
+### Fedora (OBS DNF Repo)
+
+```bash
+# Replace Fedora_43 with Fedora_42 if on Fedora 42
+sudo curl -fsSL https://download.opensuse.org/repositories/home:/cyberhavik/Fedora_43/home:cyberhavik.repo -o /etc/yum.repos.d/home:cyberhavik.repo
+sudo dnf install universal-app-installer
+```
+
+### openSUSE (OBS Zypper Repo)
+
+```bash
+# Tumbleweed (use 15.6 instead of openSUSE_Tumbleweed for Leap 15.6)
+sudo zypper addrepo https://download.opensuse.org/repositories/home:/cyberhavik/openSUSE_Tumbleweed/home:cyberhavik.repo
+sudo zypper refresh && sudo zypper install universal-app-installer
+```
+
 ### Nix / NixOS (Flake)
 
 ```bash
