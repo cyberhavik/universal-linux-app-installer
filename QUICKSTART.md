@@ -18,6 +18,12 @@ sudo apt update && sudo apt install universal-app-installer
 nix profile install github:cyberhavik/universal-linux-app-installer
 ```
 
+### Homebrew (Linuxbrew / macOS)
+
+```bash
+brew install cyberhavik/tap/universal-app-installer
+```
+
 ### Direct Package Download (Fedora, openSUSE, Arch, Debian)
 
 Download the matching `x86-64` file from [Releases](https://github.com/cyberhavik/universal-linux-app-installer/releases/latest) and run:
