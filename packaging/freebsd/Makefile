@@ -1,6 +1,6 @@
 PORTNAME=	universal-app-installer
 DISTVERSIONPREFIX=	v
-DISTVERSION=	1.2.0
+DISTVERSION=	1.2.1
 CATEGORIES=	sysutils
 
 MAINTAINER=	saurav@idevsec.com
